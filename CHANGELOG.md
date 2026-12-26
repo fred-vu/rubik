@@ -6,6 +6,65 @@ commits, 2026-08-23 → 2026-10-09, see `git log`).
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.23.0] - 2026-12-27
+
+The component-boundary minor: a background RubyGems update checker arrives on
+interactive REPL startup, while a 57-commit architectural wave breaks remaining
+cross-component require cycles, freezes the component DAG with acyclicity and
+entrypoint-footprint guards, and splits oversized facades into cohesive
+collaborators under module hygiene caps. Compatibility shims keep public
+constants and test seams intact.
+
+### Added
+
+- **Background update checker:** `Rubik::UpdateChecker` queries RubyGems in the
+  background on interactive REPL startup, with a 24-hour atomic cache in
+  `~/.rubik/update_check.json` and a default-enabled `update_check.enabled`
+  config knob.
+- **Boundary guards:** TSort-based SCC acyclicity check, core-leaf neutral-require
+  guard, stale allowlist-entry assertion, and expanded lightweight entrypoint
+  footprint tests lock the component DAG against regression (#1195, #1201,
+  #1250, #1251).
+
+### Changed
+
+- **Core leaves and compatibility shims:** `ProviderKey`, `ToolCallId`,
+  `Redactor`, `Config.get`, `ServiceRegistration`, `SecretStore`,
+  `SecretPolicy`, `GitInfo`, `AnsiSanitizer`, `WorkspaceMode`, and subagent
+  hint/transcript/contract vocabulary move into core or dedicated leaf
+  components; `Text::*` leaves (`TokenEstimator`, `MessageShapes`,
+  `ConversationRows`, `InputBudget`, `MessageSanitizer`, `HistoryWindow`,
+  `ContentBlocks`, `FullTextPointer`, `LSPSeverity`) absorb shared value types.
+  Old constants remain available via compatibility shims (#1187–#1215, #1199,
+  #1200, #1202–#1205).
+- **Dependency edge removal:** `tools -> ui` dialog injection via
+  `Coeffects::UI_DIALOG`, `prompt -> orchestrator` and `prompt -> tools` cut,
+  `platform -> config` and `security -> config` dropped, and cycles among
+  `runtime`, `lsp`, `plugin`, `storage`, and `tools` broken; `ALLOWED_EDGES`
+  is pruned to an exact match with discovered requires (#1175–#1194, #1206,
+  #1207, #1208).
+- **Facade decomposition:** `SecretStore`, `EventLoop`, `WorkspaceApproval`,
+  `AnthropicProvider`, `ResponsesFormatter`, `GoalSession`, `LSP::Transport`,
+  `OpenAICompatibleProvider`, `ContextBuilder`, `Connect::Wizard`,
+  `HTTPClient`, `MCP::Manager`, `MCP::Transport::Stdio`, `OverlayStorage`,
+  `Buffer::Manager`, `LSP::Manager`, `Workspace` commands,
+  `Classifier::Engine`, `CommandGate`, `LSP::Client`, `Storage::Store`, and
+  `LLM::Registry` are split into focused collaborators with module hygiene
+  line caps, preserving wire formats, locking, and security invariants
+  (#1218–#1249).
+- **Architecture docs:** component dependency rules, compatibility-shim
+  deprecation policy, canonical ownership, and lightweight entrypoint lists
+  are reconciled across English and Turkish references (#1209, #1217).
+
+### Fixed
+
+- Break the cyclic `require_relative` back to `secret_store` from the new
+  backend/file-backend leaves and raise the `rubik/storage` load-footprint
+  ceiling to reflect the extracted EventLoop collaborators (#1248, #1249).
+- Lightweight entrypoint footprint probes keep bundled runtime gems (e.g.
+  `diff-lcs`) loadable instead of dropping `Bundler.with_unbundled_env`
+  (#1214).
+
 ## [0.22.0] - 2026-12-24
 
 The hardening minor: `ruby-lsp` becomes the default Ruby language server, AST
@@ -2761,7 +2820,8 @@ installation section.
 - Context: serialized index mutations, snapshot-outside-lock reconcile,
   streaming-first truncation.
 
-[Unreleased]: https://github.com/ozgurulukir/rubik/compare/v0.22.0...HEAD
+[Unreleased]: https://github.com/ozgurulukir/rubik/compare/v0.23.0...HEAD
+[0.23.0]: https://github.com/ozgurulukir/rubik/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/ozgurulukir/rubik/compare/v0.21.1...v0.22.0
 [0.21.1]: https://github.com/ozgurulukir/rubik/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/ozgurulukir/rubik/compare/v0.20.2...v0.21.0
