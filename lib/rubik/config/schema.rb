@@ -73,6 +73,7 @@ module Rubik
         "router.mode" => { type: :enum, allowed: ["auto", "manual", "fast", "advanced"] },
         "router.sticky" => { type: :boolean },
         "connect.first_run_offer" => { type: :boolean },
+        "update_check.enabled" => { type: :boolean },
         # String-typed keys the scalar parser must not touch (issue #774):
         # "0.5" is a shell command and "{a} {b}" is a template, not a Float /
         # a Hash. nullable so an explicit nil clears the key back to default.

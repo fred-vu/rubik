@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "rubik/version"
+require_relative "rubik/update_checker"
 require_relative "rubik/errors"
 require_relative "rubik/log"
 require_relative "rubik/platform"

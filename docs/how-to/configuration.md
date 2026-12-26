@@ -357,6 +357,12 @@ router:
 connect:
   first_run_offer: true
 
+# Update Checker: enabled controls whether rubik checks RubyGems in the
+#   background on interactive startup (cached for 24h in ~/.rubik/update_check.json).
+#   false disables the background check completely.
+update_check:
+  enabled: true
+
 # ------------------------------------------------------------------------------
 # 🤖 3. Agentic Orchestration and Step Budget (Agentic Step Budget)
 # ------------------------------------------------------------------------------

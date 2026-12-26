@@ -6,6 +6,7 @@ require_relative "../platform"
 require_relative "../config_reader"
 require_relative "../ui/capability"
 require_relative "../connect"
+require_relative "../update_checker"
 require_relative "../subagent_contract/notices"
 require_relative "../text/conversation_rows"
 require_relative "pending_notice_queue"
@@ -211,6 +212,37 @@ module Rubik
                                    refresh: -> { refresh_llm_registry! }).run
       rescue StandardError => e
         debug_warn("Connect wizard offer failed: #{e.class}: #{e.message}")
+      end
+
+      # Non-blocking RubyGems update check on interactive boot, gated by
+      # update_check.enabled (default true) and disabled under RUBIK_TEST=1.
+      def maybe_check_for_updates!(checker: nil)
+        return if @update_check_started
+
+        @update_check_started = true
+        return if ENV["RUBIK_TEST"] == "1" && checker.nil?
+        return unless Rubik::Config.get(@config, "update_check.enabled", true)
+
+        disposed = false
+        instance = checker || Rubik::UpdateChecker.new
+        thread = instance.check_async do |result|
+          next if disposed
+
+          line = instance.notice_line(result)
+          NoticeRouter.print_safe_notice_line(@terminal_guard, @output, line) if line && !disposed
+        end
+        ctx = @runtime_manager&.context
+        if ctx.respond_to?(:on_dispose)
+          ctx.on_dispose do
+            disposed = true
+            thread.kill if thread.alive?
+            thread.join(0.5)
+          end
+        end
+        thread
+      rescue StandardError => e
+        debug_warn("Update check failed: #{e.class}: #{e.message}")
+        nil
       end
 
       # True when boot's default route failed to satisfy the llm_client
