@@ -74,8 +74,14 @@ module Rubik
 
       # True when an interactive approval prompt could actually be shown
       # (issue #805): the shell exposes interactive_input? and it is on.
+      # Issue #1255: a resolvable UI_APPROVAL coeffect also counts — a
+      # non-TTY embedder host that supplied an approval callback is
+      # interactive-capable for exactly this purpose, so ask mode reaches
+      # the prompt instead of denying unseen.
       def interactive_input_available?(shell)
         effective_shell = shell || @shell_reader.call
+        return true if ApprovalBroker.ui_approval_callback(effective_shell)
+
         effective_shell.respond_to?(:interactive_input?) && effective_shell.interactive_input?
       end
 

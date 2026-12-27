@@ -26,7 +26,9 @@ module Rubik
           )
           verdict = broker.resolve(
             "model.#{subcmd}",
-            interactive: Rubik::Security::ApprovalBroker.session_interactive?(ctx.input, ctx.output),
+            # Issue #1255: a UI_APPROVAL coeffect makes a non-TTY host interactive-capable.
+            interactive: Rubik::Security::ApprovalBroker.session_interactive?(ctx.input, ctx.output) ||
+                         !Rubik::Security::ApprovalBroker.ui_approval_callback(ctx).nil?,
             question: "Allow agent model-routing change (#{subcmd})?",
             prompt: Rubik::Security::ApprovalBroker.keypress_prompt(ctx)
           )

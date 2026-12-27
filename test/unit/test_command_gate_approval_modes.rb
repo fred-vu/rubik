@@ -2,6 +2,7 @@
 
 require "json"
 require_relative "../test_helper"
+require "rubik/runtime/context"
 require "rubik/tools/builtins/interactive"
 
 # Issue #809: mode-level behaviour of the CommandGate permission path.
@@ -340,6 +341,80 @@ class TestCommandGateApprovalModes < Minitest::Test
 
     assert_includes prompt_question, "Allow unclassified command execution"
     assert_equal "operator", broker_records.last["details"]["approver"]
+  end
+
+  # ── Issue #1255: non-TTY hosts with a UI_APPROVAL coeffect ────────────
+
+  def coeffect_shell(answer)
+    ctx = Rubik::Runtime::Context.new
+    ctx.provide(Rubik::Coeffects::UI_APPROVAL, ->(_q, **_kw) { answer })
+    shell = Object.new
+    shell.define_singleton_method(:runtime_manager) { Struct.new(:context).new(ctx) }
+    shell.define_singleton_method(:interactive_input?) { false }
+    shell
+  end
+
+  def test_ask_non_tty_with_ui_approval_yes_admits_and_audits_operator
+    g = guard(mode: "ask")
+    with_classification(:unknown) do
+      assert g.verify_command_safety!(UNKNOWN_CMD, shell: coeffect_shell("y"))
+    end
+
+    details = broker_records.last["details"]
+    assert_equal "allowed", details["decision"]
+    assert_equal "operator", details["approver"]
+  end
+
+  def test_ask_non_tty_with_ui_approval_nil_denies
+    g = guard(mode: "ask")
+    with_classification(:unknown) do
+      assert_raises(Rubik::Security::BlockedWriteError) do
+        g.verify_command_safety!(UNKNOWN_CMD, shell: coeffect_shell(nil))
+      end
+    end
+
+    details = broker_records.last["details"]
+    assert_equal "denied", details["decision"]
+    assert_equal "operator", details["approver"]
+  end
+
+  def test_ask_non_tty_with_ui_approval_boolean_true_admits
+    g = guard(mode: "ask")
+    with_classification(:unknown) do
+      assert g.verify_command_safety!(UNKNOWN_CMD, shell: coeffect_shell(true))
+    end
+  end
+
+  def test_deny_mode_legacy_path_prompts_through_ui_approval_coeffect
+    g = guard(mode: "deny")
+    with_classification(:unknown) do
+      assert g.verify_command_safety!(UNKNOWN_CMD, shell: coeffect_shell("y"))
+    end
+
+    records = read_audit.select { |e| e.dig("details", "reason") == "operator_interactive_approval" }
+    assert_equal 1, records.size
+  end
+
+  def test_catastrophic_never_reaches_ui_approval_coeffect
+    called = false
+    ctx = Rubik::Runtime::Context.new
+    ctx.provide(Rubik::Coeffects::UI_APPROVAL, lambda { |_q, **_kw|
+      called = true
+      "y"
+    })
+    shell = Object.new
+    shell.define_singleton_method(:runtime_manager) { Struct.new(:context).new(ctx) }
+    shell.define_singleton_method(:interactive_input?) { false }
+
+    g = guard(mode: "ask")
+    with_classification(:unknown) do
+      error = assert_raises(Rubik::Security::BlockedWriteError) do
+        g.verify_command_safety!(CATASTROPHIC_PIPE, shell: shell)
+      end
+
+      assert_equal :dangerous_pattern, error.kind
+    end
+    refute called, "catastrophic checks must run before any UI_APPROVAL consultation"
   end
 
   # ── Guard.for_config reads the new keys ───────────────────────────────

@@ -2,6 +2,7 @@
 
 require "json"
 require_relative "../test_helper"
+require "rubik/runtime/context"
 
 # Issue #809: unit coverage for Security::ApprovalBroker — mode
 # normalization (fail-closed to deny), the pinned case-sensitive whole-word
@@ -258,5 +259,69 @@ class TestApprovalBroker < Minitest::Test
   def test_broker_without_audit_object_still_decides
     b = Rubik::Security::ApprovalBroker.new(mode: "auto", envelope: ["x"], audit: nil)
     assert b.admit?("x"), "missing audit must not break the decision"
+  end
+
+  # ── Issue #1255: UI_APPROVAL coeffect routing for non-TTY hosts ───────
+
+  def ui_approval_shell(callback)
+    ctx = Rubik::Runtime::Context.new
+    ctx.provide(Rubik::Coeffects::UI_APPROVAL, callback)
+    shell = Object.new
+    shell.define_singleton_method(:runtime_manager) { Struct.new(:context).new(ctx) }
+    shell.define_singleton_method(:interactive_input?) { false }
+    shell.define_singleton_method(:input) { StringIO.new }
+    shell.define_singleton_method(:output) { StringIO.new }
+    shell
+  end
+
+  def test_keypress_prompt_routes_to_ui_approval_coeffect
+    captured = nil
+    shell = ui_approval_shell(lambda { |q, default:|
+      captured = [q, default]
+      " YES "
+    })
+
+    answer = Rubik::Security::ApprovalBroker.keypress_prompt(shell).call("Allow?")
+
+    assert_equal "yes", answer
+    assert_equal ["Allow?", "n"], captured
+  end
+
+  def test_keypress_prompt_normalizes_boolean_coeffect_answers
+    assert_equal "y", Rubik::Security::ApprovalBroker.keypress_prompt(ui_approval_shell(->(_q, **_kw) { true })).call("Allow?")
+    assert_equal "n", Rubik::Security::ApprovalBroker.keypress_prompt(ui_approval_shell(->(_q, **_kw) { false })).call("Allow?")
+  end
+
+  def test_keypress_prompt_fails_closed_on_nil_and_raising_coeffect
+    assert_equal "n", Rubik::Security::ApprovalBroker.keypress_prompt(ui_approval_shell(->(_q, **_kw) {})).call("Allow?")
+    assert_equal "n", Rubik::Security::ApprovalBroker.keypress_prompt(ui_approval_shell(->(_q, **_kw) { raise "host boom" })).call("Allow?")
+  end
+
+  def test_keypress_prompt_resolves_direct_context_facade
+    ctx = Rubik::Runtime::Context.new
+    ctx.provide(Rubik::Coeffects::UI_APPROVAL, ->(_q, **_kw) { "y" })
+    shell = Struct.new(:context).new(ctx)
+
+    assert_equal "y", Rubik::Security::ApprovalBroker.keypress_prompt(shell).call("Allow?")
+  end
+
+  def test_keypress_prompt_string_shell_stays_fail_closed_without_coeffect
+    # Sandbox drivers pass dialect strings ("bash") as the shell argument;
+    # with no coeffect anywhere the prompt must stay hard fail-closed.
+    assert_equal "n", Rubik::Security::ApprovalBroker.keypress_prompt("bash").call("Allow?")
+  end
+
+  def test_ask_admits_via_ui_approval_coeffect_on_non_tty_shell
+    shell = ui_approval_shell(->(_q, **_kw) { "y" })
+
+    verdict = broker(mode: "ask").ask(
+      "some.capability",
+      interactive: true,
+      prompt: Rubik::Security::ApprovalBroker.keypress_prompt(shell)
+    )
+
+    assert verdict
+    assert_equal "operator", read_audit.last.dig("details", "approver")
+    assert_equal "allowed", read_audit.last.dig("details", "decision")
   end
 end
