@@ -99,6 +99,7 @@ module Rubik
         return plan_turn(res, text_resp, tool_calls) if plan_only
         return text_turn(res, text_resp) if tool_calls.empty?
 
+        channel.check_cancelled! if channel.respond_to?(:check_cancelled!)
         tool_turn(res, text_resp, tool_calls)
       end
 

@@ -20,6 +20,7 @@ require_relative "turn_executor"
 require_relative "turn_executor/user_channel"
 require_relative "tool_call_id"
 require_relative "subagent/notices"
+require_relative "cancelled_error"
 
 module Rubik
   module Orchestrator
@@ -97,11 +98,17 @@ module Rubik
 
       def goal_mode? = @goal_mode == true
 
+      def cancelled? = CancelledError.cancelled?(token: @cancellation_token, check: @cancel_check)
+
+      def check_cancelled! = CancelledError.check!(token: @cancellation_token, check: @cancel_check, on_step: @on_step, step: @step_count, max_steps: @max_steps)
+
       def extend_budget(extra_steps) = (@max_steps += extra_steps.to_i)
 
-      def run(task_prompt, model: nil, plan_only: false, goal_mode: false, initial_context: nil, conversation_history: [])
+      def run(task_prompt, model: nil, plan_only: false, goal_mode: false, initial_context: nil, conversation_history: [], cancellation_token: nil, cancel_check: nil, context: nil)
         @step_count = 0
         @history = []
+        @cancellation_token = cancellation_token
+        @cancel_check = cancel_check
         # Goal-mode marker for the premature-completion guard (GoalWait):
         # set per run so a reused Loop instance cannot inherit the flag;
         # continue_loop deliberately keeps it (same run resumed).
@@ -117,7 +124,7 @@ module Rubik
         @context_warning_emitted = false
         @activity&.reset!
         continuation_manager&.reset!
-        @loop_context = @runtime_manager&.context&.extend
+        @loop_context = (context || @runtime_manager&.context)&.extend
 
         begin
           target_model = model || @model
@@ -150,6 +157,8 @@ module Rubik
           execute_steps(opts: opts, plan_only: plan_only)
         ensure
           @loop_context&.dispose
+          @cancellation_token = nil
+          @cancel_check = nil
         end
       end
 
@@ -385,6 +394,7 @@ module Rubik
         warned = false
 
         while @step_count < @max_steps
+          check_cancelled!
           # Late-notice asymmetry is intentional: notices arriving after the
           # final step drain nowhere — the user channel (turn-end flush) and
           # manage_subagents wait remain their delivery path.
