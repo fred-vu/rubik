@@ -78,6 +78,10 @@ module Rubik
 
         def track_usage(res) = @deps.budget_manager.track_token_usage!(res)
 
+        def check_cancelled!
+          @deps.check_cancelled! if @deps.respond_to?(:check_cancelled!)
+        end
+
         # Moved truncation/auto-continue flow (Plan 90): classify the
         # truncation, append the partial thought/text rows plus the
         # targeted nudge, or return the diagnostic terminal when

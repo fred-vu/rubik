@@ -16,6 +16,8 @@ module Rubik
         # Issue #985: Unicode trim (NBSP included) via the wire-edge leaf —
         # invalid bytes count as "" instead of raising on downcase.
         default_answer = Rubik::LLM::ToolCallId.trim_unicode_whitespace(default.to_s).to_s.downcase
+        approval_cb = ui_approval_callback
+        return invoke_ui_approval(approval_cb, prompt, default_answer) if approval_cb
         return default_answer unless interactive_input?
 
         # Fast single-key approval on color-capable TTYs (UI::Approvals);
@@ -53,6 +55,23 @@ module Rubik
       # A TeeIO wrapping REAL output (production command capture: its StringIO
       # target makes test_capture? true) still counts as interactive; only
       # tees whose every target is a StringIO (test harness) do not.
+      def ui_approval_callback
+        ctx = @runtime_manager&.context
+        return nil unless ctx.respond_to?(:get)
+
+        cb = Rubik::Coeffects.get(ctx, Rubik::Coeffects::UI_APPROVAL)
+        cb.respond_to?(:call) ? cb : nil
+      end
+
+      def invoke_ui_approval(callback, prompt, default_answer)
+        res = callback.call(prompt, default: default_answer)
+        return default_answer if res.nil?
+        return (res ? "y" : "n") if [true, false].include?(res)
+
+        ans = Rubik::LLM::ToolCallId.trim_unicode_whitespace(res.to_s).to_s.downcase
+        ans.empty? ? default_answer : ans
+      end
+
       def interactive_input?
         return false if ENV["RUBIK_TEST"] == "1"
 

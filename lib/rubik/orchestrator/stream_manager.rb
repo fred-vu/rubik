@@ -46,12 +46,14 @@ module Rubik
             attempt_chunks = []
             streamed_text = false
             res = @deps.provider.stream_chat(@deps.history, opts) do |chunk|
+              @deps.check_cancelled! if @deps.respond_to?(:check_cancelled!)
               attempt_chunks << chunk
               streamed_text = true if process_stream_chunk(chunk)
             end
 
             if res.is_a?(Enumerator) && attempt_chunks.empty?
               res.each do |chunk|
+                @deps.check_cancelled! if @deps.respond_to?(:check_cancelled!)
                 attempt_chunks << chunk
                 streamed_text = true if process_stream_chunk(chunk)
               end
