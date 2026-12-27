@@ -6,6 +6,26 @@ commits, 2026-08-23 → 2026-10-09, see `git log`).
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.24.0] - 2026-12-27
+
+Cooperative loop cancellation and a UI-agnostic approval callback: host
+applications can cancel an in-flight turn at step boundaries and during token
+streaming, and non-TTY hosts can supply yes/no approvals without a TTY or a
+custom `UI::Dialog`.
+
+### Added
+
+- **Loop cancellation:** `Orchestrator::CancelledError` plus `cancelled?` /
+  `check_cancelled!` on `Loop` and `ShellDeps`, wired into step execution,
+  streamed and enumerator chunks, and tool-turn dispatch. `Loop#run` accepts
+  `cancellation_token:`, `cancel_check:`, and `context:`, emits a
+  `:turn_cancelled` step event with the token's reason, and clears the token in
+  `ensure` (#1252, PR #1254).
+- **`ui_approval` coeffect:** canonical `Coeffects::UI_APPROVAL` key resolved by
+  `REPL::Confirmations` before interactive/TTY approval, accepting boolean,
+  nil (default), or string answers so non-TTY hosts can answer prompts
+  directly (#1253, PR #1254).
+
 ## [0.23.0] - 2026-12-27
 
 The component-boundary minor: a background RubyGems update checker arrives on
@@ -2820,7 +2840,8 @@ installation section.
 - Context: serialized index mutations, snapshot-outside-lock reconcile,
   streaming-first truncation.
 
-[Unreleased]: https://github.com/ozgurulukir/rubik/compare/v0.23.0...HEAD
+[Unreleased]: https://github.com/ozgurulukir/rubik/compare/v0.24.0...HEAD
+[0.24.0]: https://github.com/ozgurulukir/rubik/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/ozgurulukir/rubik/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/ozgurulukir/rubik/compare/v0.21.1...v0.22.0
 [0.21.1]: https://github.com/ozgurulukir/rubik/compare/v0.21.0...v0.21.1
