@@ -15,7 +15,23 @@ require_relative "../../runtime/synthesized_command_context"
 require_relative "../../runtime/synthesized_tool_context"
 module Rubik
   module Tools
+    # Shared synthesis security-gate helper for SynthesizeCommandTool and SynthesizeToolTool.
+    module SynthesisGate
+      private
+
+      def verify_security_gate(code, label)
+        Rubik::Security::Guard.run_synthesis_gate(@guard, code)
+        nil
+      rescue Rubik::Security::BlockedWriteError => e
+        ToolOutput.error("Security blocked: capability '#{e.capability}' — #{e.message}")
+      rescue StandardError => e
+        ToolOutput.error("Security blocked: #{label} contains dangerous operations (#{e.message})")
+      end
+    end
+
     class SynthesizeCommandTool < BaseTool
+      include SynthesisGate
+
       DECLARATION = Declaration.new(
         name: "synthesize_command", aliases: ["create_command", "add_command"],
         description: "Dynamically create and register a new Rubik REPL bang command or tool at runtime (session, project, or global scope)",
@@ -81,24 +97,12 @@ module Rubik
 
       private
 
-      def verify_security_gate(code, label)
-        Rubik::Security::Guard.run_synthesis_gate(@guard, code)
-        nil
-      rescue Rubik::Security::BlockedWriteError => e
-        ToolOutput.error("Security blocked: capability '#{e.capability}' — #{e.message}")
-      rescue StandardError => e
-        ToolOutput.error("Security blocked: #{label} contains dangerous operations (#{e.message})")
-      end
-
       # Subprocess preflight (§3.4) runs BEFORE host-side eval so malicious
       # top-level code (e.g. sleep/exit) cannot execute in the host process.
       def compile_and_verify_command(name, code, test_args)
         timeout = PreflightRunner.timeout_from(@config)
-        preflight = nil
-        if test_args
-          preflight = PreflightRunner.run(code, test_args, mode: :command, guard: @guard, timeout: timeout)
-          return ToolOutput.error("Pre-flight verification failed for command '!#{name}': #{preflight}") if preflight.is_a?(String)
-        end
+        preflight = test_args ? PreflightRunner.run(code, test_args, mode: :command, guard: @guard, timeout: timeout) : nil
+        return ToolOutput.error("Pre-flight verification failed for command '!#{name}': #{preflight}") if preflight.is_a?(String)
 
         proc_handler = begin
           eval(code, PreflightRunner.clean_binding, __FILE__, __LINE__) # rubocop:disable Security/Eval -- sentez çekirdegi; @guard.verify_synthesis_safety! ön kosulu çalisir
@@ -107,8 +111,7 @@ module Rubik
         end
 
         unless proc_handler.respond_to?(:call)
-          return ToolOutput.error("Code must evaluate to a callable Proc or Lambda " \
-                                  "(e.g. ->(args, ctx) { ... } or ->(args, out, shell) { ... })")
+          return ToolOutput.error("Code must evaluate to a callable Proc or Lambda (e.g. ->(args, ctx) { ... } or ->(args, out, shell) { ... })")
         end
 
         if test_args && preflight == :spawn_failed
@@ -121,9 +124,7 @@ module Rubik
 
       def run_command_in_process_preflight(proc_handler, test_args, timeout)
         sub_ctx = @runtime_manager&.context.is_a?(Rubik::Runtime::Context) ? @runtime_manager.context.extend : nil
-        PreflightRunner.verify_in_process(timeout: timeout) do
-          PreflightRunner.call_handler(proc_handler, test_args, mode: :command, shell: @shell)
-        end
+        PreflightRunner.verify_in_process(timeout: timeout) { PreflightRunner.call_handler(proc_handler, test_args, mode: :command, shell: @shell) }
       ensure
         sub_ctx&.dispose
       end
@@ -174,6 +175,8 @@ module Rubik
     end
 
     class SynthesizeToolTool < BaseTool
+      include SynthesisGate
+
       ContextHolder = Data.define(:context)
 
       DECLARATION = Declaration.new(
@@ -252,7 +255,7 @@ module Rubik
         previous_tool = @tool_registry&.get(name)
         return ToolOutput.error("Cannot overwrite built-in tool '#{name}'. Choose a distinct name (e.g. 'my_#{name}').") if previous_tool && @tool_registry.origin(name) == :builtin
 
-        gate_error = verify_security_gate(code)
+        gate_error = verify_security_gate(code, "Synthesized tool code")
         return gate_error if gate_error
 
         tool_instance = compile_and_verify_tool(name, description, scope, risk, schema, code, test_args)
@@ -272,31 +275,19 @@ module Rubik
 
       private
 
-      def verify_security_gate(code)
-        Rubik::Security::Guard.run_synthesis_gate(@guard, code)
-        nil
-      rescue Rubik::Security::BlockedWriteError => e
-        ToolOutput.error("Security blocked: capability '#{e.capability}' — #{e.message}")
-      rescue StandardError => e
-        ToolOutput.error("Security blocked: Synthesized tool code contains dangerous operations (#{e.message})")
-      end
-
       def compile_and_verify_tool(name, description, scope, risk, schema, code, test_args)
         ctx_for_preflight = active_context
         timeout = PreflightRunner.timeout_from(@config)
-        preflight = nil
-        if test_args
-          preflight = PreflightRunner.run(code, test_args, mode: :tool, guard: @guard, timeout: timeout, context: ctx_for_preflight, defer_context_call: !ctx_for_preflight.nil?)
-          return ToolOutput.error("Pre-flight verification failed for tool '#{name}': #{preflight}") if preflight.is_a?(String)
-        end
+        preflight = if test_args
+                      PreflightRunner.run(code, test_args, mode: :tool, guard: @guard, timeout: timeout, context: ctx_for_preflight, defer_context_call: !ctx_for_preflight.nil?)
+                    end
+        return ToolOutput.error("Pre-flight verification failed for tool '#{name}': #{preflight}") if preflight.is_a?(String)
 
         evaluated = eval(code, PreflightRunner.clean_binding, __FILE__, __LINE__) # rubocop:disable Security/Eval -- sentez çekirdegi
         tool_instance = build_tool_instance(evaluated, name, description, scope, risk, schema)
         return tool_instance if tool_instance.is_a?(ToolOutput)
 
-        needs_in_process = preflight == :spawn_failed ||
-                           (!ctx_for_preflight.nil? && Rubik::Runtime::SynthesizedToolContext.accepts_context?(evaluated)) ||
-                           evaluated.is_a?(Class)
+        needs_in_process = preflight == :spawn_failed || (!ctx_for_preflight.nil? && Rubik::Runtime::SynthesizedToolContext.accepts_context?(evaluated)) || evaluated.is_a?(Class)
         if test_args && needs_in_process
           failure = run_tool_in_process_preflight(evaluated, tool_instance, test_args, ctx_for_preflight, timeout)
           return ToolOutput.error("Pre-flight verification failed for tool '#{name}': #{failure}") if failure
