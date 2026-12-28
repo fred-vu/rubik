@@ -130,6 +130,9 @@ module Rubik
           guard.shell = self
           @runtime_manager&.context&.on_dispose { guard.shell = nil if guard.shell.equal?(self) }
         end
+        @runtime_manager&.context&.on_dispose do
+          Rubik::LLM::ConnectionPool.close_all if defined?(Rubik::LLM::ConnectionPool)
+        end
         ServiceCatalog.wire_rows(self, parts).each { |key, value| @runtime_manager.provide(key, value) }
       end
 

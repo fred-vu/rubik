@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative "../../errors"
 require_relative "../../security/guard" unless defined?(Rubik::Security::Guard)
 require_relative "../../platform"
 
@@ -98,8 +99,23 @@ module Rubik
             next unless File.directory?(expanded)
 
             mode = legacy || writable_mount?(expanded, writable) ? "rw" : "ro"
-            ["-v", "#{expanded}:#{expanded}:#{mode}"]
+            ["-v", bind_mount_spec(expanded, expanded, mode)]
           end.flatten
+        end
+
+        # Docker/Podman `-v host:container:mode` splits on `:`. Fail closed
+        # before spawning if a host or container path contains `:` (allowing
+        # only a leading Windows drive prefix like `C:/...` on Windows).
+        def validate_bind_mount_path!(path)
+          path_str = path.to_s
+          rest = Rubik::Platform.windows? ? path_str.sub(%r{\A[A-Za-z]:(?=[\\/])}, "") : path_str
+          return path_str unless rest.include?(":")
+
+          raise Rubik::Error, "Cannot mount path containing ':' in #{name} sandbox: #{path_str}"
+        end
+
+        def bind_mount_spec(host_path, container_path, mode)
+          "#{validate_bind_mount_path!(host_path)}:#{validate_bind_mount_path!(container_path)}:#{mode}"
         end
 
         # Only explicitly granted writable roots are writable; chdir alone

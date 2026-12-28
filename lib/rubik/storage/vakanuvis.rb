@@ -80,11 +80,18 @@ module Rubik
       # Vakanüvis'in kendi dmesg etiketi (K6): sessizlik sözleşmesi
       # gereği notice YOK — sadece dmesg/stderr düzlemi.
       SUBSYSTEM = :storage
+      ALLOWED_LOG_LEVELS = [:debug, :info, :warn, :error].freeze
 
       # Konu-adlı uyarıların SON İZİ buradır: iki havuz da patlarsa bile
       # mesaj stderr'e düşer — kayıp iz yok (review #346 F2).
       def log_via(dmesg, level, message)
-        dmesg.respond_to?(:log) ? dmesg.log(SUBSYSTEM, level, message) : Rubik::Log.send(level, SUBSYSTEM, message)
+        if dmesg.respond_to?(:log)
+          dmesg.log(SUBSYSTEM, level, message)
+        else
+          level_sym = level.to_sym
+          safe_level = ALLOWED_LOG_LEVELS.include?(level_sym) ? level_sym : :warn
+          Rubik::Log.public_send(safe_level, SUBSYSTEM, message)
+        end
       rescue StandardError
         begin
           Rubik::Log.warn(SUBSYSTEM, message)

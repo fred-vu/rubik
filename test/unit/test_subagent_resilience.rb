@@ -422,4 +422,107 @@ class TestSubagentResilience < Minitest::Test
   ensure
     sup&.shutdown_all
   end
+
+  def test_supervisor_does_not_arm_reaper_without_disposable_context
+    cfg = @config.dup
+    cfg.set("subagents.auto_resume_after", 0.1)
+    cfg.set("subagents.max_auto_resumes", 2)
+    sup = Rubik::Orchestrator::Subagent::Supervisor.new(root_context: Object.new, config: cfg, root_dir: @ws_root)
+    assert_nil sup.auto_resume_thread, "a non-disposable root_context must not arm an unpaired reaper thread"
+  ensure
+    sup&.shutdown_all
+  end
+
+  def test_supervisor_initialize_rolls_back_subscriptions_and_reaper_on_failure
+    cfg = @config.dup
+    cfg.set("subagents.auto_resume_after", 0.1)
+    cfg.set("subagents.max_auto_resumes", 2)
+    subscribed = []
+    unsubscribed = []
+    bus = Object.new
+    bus.define_singleton_method(:subscribe) do |event, &_blk|
+      token = :"tok_#{subscribed.size}"
+      subscribed << [event, token]
+      token
+    end
+    bus.define_singleton_method(:unsubscribe) { |event, token| unsubscribed << [event, token] }
+
+    failing_ctx = Object.new
+    failing_ctx.define_singleton_method(:register_disposable) { |&_blk| raise "disposable boom" }
+
+    err = assert_raises(RuntimeError) do
+      Rubik::Orchestrator::Subagent::Supervisor.new(root_context: failing_ctx, config: cfg,
+                                                    event_bus: bus, root_dir: @ws_root)
+    end
+    assert_equal "disposable boom", err.message
+    refute_empty subscribed
+    assert_equal subscribed, unsubscribed, "partial wake subscriptions must be rolled back on initialize failure"
+    reapers = Thread.list.select { |t| t.name == "rubik-subagent-auto-resume" && t.alive? }
+    assert_empty reapers, "reaper thread must be stopped on initialize rollback"
+  end
+
+  def test_auto_resume_reaper_survives_sweep_error_and_stops_promptly
+    cfg = @config.dup
+    cfg.set("subagents.auto_resume_after", 0.1)
+    cfg.set("subagents.max_auto_resumes", 2)
+    sup = Rubik::Orchestrator::Subagent::Supervisor.new(root_context: @root_context, config: cfg, root_dir: @ws_root)
+    reaper = sup.auto_resume_thread
+    refute_nil reaper
+
+    warnings = []
+    calls = 0
+    sup.define_singleton_method(:auto_resume_sweep) do
+      calls += 1
+      raise "transient sweep failure" if calls == 1
+
+      []
+    end
+
+    Rubik::Log.stub(:warn, ->(sub, msg) { warnings << "#{sub}: #{msg}" }) do
+      # Wake the reaper tick early by signaling the condvar.
+      sup.instance_variable_get(:@monitor).synchronize do
+        sup.instance_variable_get(:@sweep_cond).broadcast
+      end
+      assert wait_until(2.0) { calls >= 1 && warnings.any? { |w| w.include?("reaper sweep failed") } },
+             "reaper must catch and log sweep errors instead of crashing"
+      assert reaper.alive?, "reaper thread must stay alive after a rescued sweep error"
+    end
+
+    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    sup.shutdown_all
+    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
+    refute reaper.alive?, "shutdown_all must stop the reaper thread"
+    assert_operator elapsed, :<, 0.5, "condvar-backed stop must wake immediately without polling delay"
+  ensure
+    sup&.shutdown_all
+  end
+
+  def test_budget_wait_survives_spurious_condvar_wakeup
+    cfg = @config.dup
+    cfg.set("subagents.budget_wait_timeout", 0.4)
+    cfg.set("subagents.error_wait_timeout", 0.4)
+    inst = Rubik::Orchestrator::Subagent::Instance.new(
+      id: "subagent-spurious", parent_id: "agent-0", role: "worker", type_name: "research",
+      prompt: "task", system_prompt: "sys", context: @root_context.extend,
+      tool_registry: Rubik::Tools::Registry.new, provider: nil, root_dir: @ws_root, config: cfg
+    )
+    inst.instance_variable_get(:@monitor).synchronize { inst.send(:transition!, :running) }
+
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    waiter = Thread.new { inst.send(:pause_and_await_budget_expansion!, 0.4) }
+    assert wait_until(1.0) { inst.state == :waiting_budget }
+
+    # Spurious broadcast while still in :waiting_budget must not expire early.
+    inst.instance_variable_get(:@monitor).synchronize do
+      inst.instance_variable_get(:@budget_cond).broadcast
+    end
+    sleep 0.1
+    assert_equal :waiting_budget, inst.state, "spurious wakeup must not prematurely transition to :budget_exhausted"
+
+    inst.extend_budget(2)
+    assert waiter.value, "grant arriving before deadline must resume the worker"
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 2.0
+  ensure
+    inst&.kill if inst && !inst.disposed?
+  end
 end

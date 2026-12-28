@@ -5,6 +5,7 @@ require_relative "../provider"
 require_relative "../formatter"
 require_relative "../in_band_error"
 require_relative "../tool_call_id"
+require_relative "../tool_args_parser"
 require_relative "../../log"
 
 module Rubik
@@ -75,13 +76,7 @@ module Rubik
         # degrades to {} but carries the raw fragment on the row so the
         # executor can echo it back instead of losing it silently.
         def parse_arguments(raw)
-          return [raw, nil] if raw.is_a?(Hash)
-          return [{}, nil] if raw.nil? || raw.to_s.empty?
-
-          parsed = JSON.parse(raw.to_s)
-          parsed.is_a?(Hash) ? [parsed, nil] : [{}, raw.to_s]
-        rescue JSON::ParserError
-          [{}, raw.to_s]
+          ToolArgsParser.parse(raw, allow_empty_string: true)
         end
 
         def error_present?(error)

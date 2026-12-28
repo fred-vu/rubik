@@ -262,7 +262,7 @@ module Rubik
       # exactly one reaper thread is parked on the registry.
       def register_for_kill(thread, tool_name:, budget:, grace:)
         REGISTRY_MONITOR.synchronize do
-          @registry[thread] = { thread: thread, deadline: Time.now + grace,
+          @registry[thread] = { thread: thread, deadline: Process.clock_gettime(Process::CLOCK_MONOTONIC) + grace,
                                 tool_name: tool_name, budget: budget, grace: grace }
           @registry_cond.signal
           @reaper = spawn_reaper if @reaper.nil? || !@reaper.alive?
@@ -285,7 +285,7 @@ module Rubik
                 @reaper = nil
                 empty = true
               else
-                delay = earliest - Time.now
+                delay = earliest - Process.clock_gettime(Process::CLOCK_MONOTONIC)
                 @registry_cond.wait(delay) if delay.positive?
               end
             end
@@ -302,7 +302,7 @@ module Rubik
       # logged under the orchestrator's "tools" tag.
       def reap_expired
         expired = REGISTRY_MONITOR.synchronize do
-          now = Time.now
+          now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
           due = @registry.select { |_thread, entry| entry[:deadline] <= now }
           due.each_key { |thread| @registry.delete(thread) }
           due.values

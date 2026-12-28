@@ -229,9 +229,8 @@ module Rubik
         (stat.mtime.tv_sec * 1_000_000) + stat.mtime.tv_usec
       end
 
-      def walk_dir(base_dir, rel_prefix, key_prefix, rules, previous)
+      def walk_dir(base_dir, rel_prefix, key_prefix, rules, previous, out = {})
         current = rel_prefix.empty? ? base_dir : "#{base_dir}/#{rel_prefix}"
-        out = {}
 
         # Sorted like the historical recursive Dir.glob walk so that index
         # insertion order (and anything downstream relying on it, e.g.
@@ -257,7 +256,7 @@ module Rubik
           if lst.directory? && !lst.symlink?
             next if prune_dir?(rel, rules)
 
-            out.merge!(walk_dir(base_dir, rel, key_prefix, rules, previous))
+            walk_dir(base_dir, rel, key_prefix, rules, previous, out)
           else
             # Symlinked FILES are still listed (File.stat follows the link),
             # matching the old Dir.glob behavior; only directory descent is

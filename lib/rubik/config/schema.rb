@@ -236,75 +236,62 @@ module Rubik
       def validate_value!(key, val, strict: false, spec: nil)
         spec ||= spec_for(key)
         return true unless spec
-
         return true if val.nil? && spec[:nullable]
 
+        error = validation_error_for(key, val, spec)
+        return true unless error
+
+        raise ArgumentError, error if strict
+
+        false
+      end
+
+      def validation_error_for(key, val, spec)
         case spec[:type]
-        when :boolean
-          unless [true, false].include?(val)
-            msg = "#{key} must be a boolean (true or false), got #{val.inspect}"
-            raise ArgumentError, msg if strict
-
-            return false
-          end
-        when :integer
-          unless val.is_a?(Integer) && (!spec[:min] || val >= spec[:min]) && (!spec[:max] || val <= spec[:max])
-            min_str = spec[:min] ? " >= #{spec[:min]}" : ""
-            max_str = spec[:max] ? " <= #{spec[:max]}" : ""
-            msg = "#{key} must be an integer#{min_str}#{max_str}, got #{val.inspect}"
-            raise ArgumentError, msg if strict
-
-            return false
-          end
-        when :float
-          val_f = val.is_a?(Numeric) ? val.to_f : nil
-          unless val_f&.finite? && (!spec[:min] || val_f >= spec[:min]) && (!spec[:max] || val_f <= spec[:max])
-            msg = "#{key} must be a float between #{spec[:min]} and #{spec[:max]}, got #{val.inspect}"
-            raise ArgumentError, msg if strict
-
-            return false
-          end
-        when :enum
-          # Issue #991: leaf trim (invalid → nil → not allowed) instead of
-          # ASCII downcase/strip, which raised ArgumentError with no key
-          # context — strict callers now get the keyed message below and
-          # non-strict callers get false.
-          val_str = Rubik::Config::ToolCallId.trim_unicode_whitespace(val.to_s)&.downcase
-          unless val_str && spec[:allowed].include?(val_str)
-            msg = "#{key} must be one of #{spec[:allowed].inspect}, got #{val.inspect}"
-            raise ArgumentError, msg if strict
-
-            return false
-          end
-        when :string
-          unless val.is_a?(String)
-            msg = "#{key} must be a string, got #{val.inspect}"
-            raise ArgumentError, msg if strict
-
-            return false
-          end
-        when :array
-          unless val.is_a?(Array)
-            msg = "#{key} must be an Array, got #{val.inspect}"
-            raise ArgumentError, msg if strict
-
-            return false
-          end
-          if (el_type = spec[:element_type]) && (bad_idx = val.index { |el| !element_matches?(el_type, el) })
-            msg = "#{key}[#{bad_idx}] must be a #{el_type}, got #{val[bad_idx].inspect}"
-            raise ArgumentError, msg if strict
-
-            return false
-          end
-        when :hash
-          unless val.is_a?(Hash)
-            msg = "#{key} must be a Hash, got #{val.inspect}"
-            raise ArgumentError, msg if strict
-
-            return false
-          end
+        when :boolean then validate_boolean_error(key, val)
+        when :integer then validate_integer_error(key, val, spec)
+        when :float then validate_float_error(key, val, spec)
+        when :enum then validate_enum_error(key, val, spec)
+        when :string then val.is_a?(String) ? nil : "#{key} must be a string, got #{val.inspect}"
+        when :array then validate_array_error(key, val, spec)
+        when :hash then val.is_a?(Hash) ? nil : "#{key} must be a Hash, got #{val.inspect}"
         end
-        true
+      end
+
+      def validate_boolean_error(key, val)
+        [true, false].include?(val) ? nil : "#{key} must be a boolean (true or false), got #{val.inspect}"
+      end
+
+      def validate_integer_error(key, val, spec)
+        return nil if val.is_a?(Integer) && (!spec[:min] || val >= spec[:min]) && (!spec[:max] || val <= spec[:max])
+
+        min_str = spec[:min] ? " >= #{spec[:min]}" : ""
+        max_str = spec[:max] ? " <= #{spec[:max]}" : ""
+        "#{key} must be an integer#{min_str}#{max_str}, got #{val.inspect}"
+      end
+
+      def validate_float_error(key, val, spec)
+        val_f = val.is_a?(Numeric) ? val.to_f : nil
+        return nil if val_f&.finite? && (!spec[:min] || val_f >= spec[:min]) && (!spec[:max] || val_f <= spec[:max])
+
+        "#{key} must be a float between #{spec[:min]} and #{spec[:max]}, got #{val.inspect}"
+      end
+
+      def validate_enum_error(key, val, spec)
+        val_str = Rubik::Config::ToolCallId.trim_unicode_whitespace(val.to_s)&.downcase
+        return nil if val_str && spec[:allowed].include?(val_str)
+
+        "#{key} must be one of #{spec[:allowed].inspect}, got #{val.inspect}"
+      end
+
+      def validate_array_error(key, val, spec)
+        return "#{key} must be an Array, got #{val.inspect}" unless val.is_a?(Array)
+
+        el_type = spec[:element_type]
+        return nil unless el_type
+
+        bad_idx = val.index { |el| !element_matches?(el_type, el) }
+        bad_idx ? "#{key}[#{bad_idx}] must be a #{el_type}, got #{val[bad_idx].inspect}" : nil
       end
 
       # Issue #808: element_type narrows an :array container to homogeneous

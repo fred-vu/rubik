@@ -40,6 +40,8 @@ module Rubik
 
         def kill(cleanup: true, wait_for_lock: true)
           announce = false
+          run_seq = nil
+          worker_thread = nil
           if wait_for_lock
             @monitor.enter
           else
@@ -56,6 +58,8 @@ module Rubik
             @cancelled_by_operator ||= announce
             transition!(:canceling)
             @ended_at = Time.now
+            run_seq = @run_seq
+            worker_thread = @thread
             @budget_cond.broadcast
             @error_cond.broadcast
             # A questioner waiting on the answer cond must observe the state
@@ -73,11 +77,11 @@ module Rubik
             Notices.emit(@event_bus, Notices::COMPLETED_EVENT,
                          { id: @id, role: @role, state: :cancelled, max_steps: @budget.max_steps })
           end
-          @journal&.record_cancelled(run: @run_seq, reason: "kill requested by maestro")
+          @journal&.record_cancelled(run: run_seq, reason: "kill requested by maestro")
 
-          begin; @thread&.kill if @thread&.alive?; rescue StandardError; nil; end
+          begin; worker_thread&.kill if worker_thread&.alive?; rescue StandardError; nil; end
 
-          self.cleanup if cleanup || !@thread&.alive?
+          self.cleanup if cleanup || !worker_thread&.alive?
           true
         end
 
@@ -87,22 +91,44 @@ module Rubik
 
             @budget_cond.broadcast
             @error_cond.broadcast
-            cleanup_context
-            transition!(:disposed)
+          end
+
+          cleanup_context
+          @monitor.synchronize do
+            transition!(:disposed) unless disposed?
           end
         end
 
         # Idempotent under monitor: check-and-set of @context_cleaned_up
-        # (ensure block vs kill cleanup race).
+        # (ensure block vs kill cleanup race), running context disposal outside
+        # the monitor to avoid AB-BA lock-order deadlocks with disposal inverses.
+        # Concurrent callers wait (unlocked via condvar) for an in-flight
+        # dispose on another thread so cleanup never transitions to :disposed
+        # while inverses are still unwinding.
         def cleanup_context
-          @monitor.synchronize do
-            return if @context_cleaned_up
+          should_dispose = @monitor.synchronize do
+            if @context_cleaned_up
+              if @context_disposing_thread && @context_disposing_thread != Thread.current
+                @dispose_cond ||= @monitor.new_cond
+                @dispose_cond.wait while @context_disposing_thread
+              end
+              return
+            end
 
             @context_cleaned_up = true
-            begin
-              @context&.dispose unless @context&.disposed?
-            rescue StandardError => e
-              @last_error ||= "#{e.class}: #{e.message}"
+            @context_disposing_thread = Thread.current
+            true
+          end
+          return unless should_dispose
+
+          begin
+            @context&.dispose unless @context&.disposed?
+          rescue StandardError => e
+            @monitor.synchronize { @last_error ||= "#{e.class}: #{e.message}" }
+          ensure
+            @monitor.synchronize do
+              @context_disposing_thread = nil
+              @dispose_cond&.broadcast
             end
           end
         end

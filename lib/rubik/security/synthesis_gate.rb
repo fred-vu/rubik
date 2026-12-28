@@ -57,7 +57,9 @@ module Rubik
       #                AND :call/:qcall/:attrasgn)
       #   bare_calls — names refused on :fcall/:vcall only; receiver forms
       #                stay legal (ctx.require is the coeffect accessor)
-      #   consts     — constants refused as call RECEIVERS only
+      #   consts     — constants refused on call receivers (producing the
+      #                "access to Const.method" diagnostic) AND on any
+      #                :const/:colon3/:colon2 reference (anti `k = Kernel` aliasing)
       #   any_const  — constants refused on ANY :const/:colon3 reference,
       #                anti `X = TCPSocket; X.new` aliasing
       # The FORBIDDEN_SYNTHESIS_* constants below are derived projections of
@@ -280,23 +282,25 @@ module Rubik
 
           reject_unsafe(node, "call to :#{name}", capability: self.class.capability_for(name)) if FORBIDDEN_SYNTHESIS_CALLS.include?(name)
 
-          # Receiver const check must accept const node shapes: :const, :colon3, and :colon2
-          if recv.respond_to?(:type)
-            recv_type = recv.type.to_s.downcase.to_sym
-            if [:const, :colon3].include?(recv_type)
-              const_name = recv.children[0]
-              reject_unsafe(node, "access to #{const_name}.#{name}", capability: self.class.capability_for(const_name)) if FORBIDDEN_SYNTHESIS_CONSTS.include?(const_name)
-            elsif recv_type == :colon2
-              const_name = recv.children[1]
-              reject_unsafe(node, "access to #{const_name}.#{name}", capability: self.class.capability_for(const_name)) if FORBIDDEN_SYNTHESIS_CONSTS.include?(const_name)
-            end
-          end
+          # Receiver const check runs before recursing into children so call
+          # sites report the clearer "access to Const.method" diagnostic.
+          const_name = receiver_const_name(recv)
+          reject_unsafe(node, "access to #{const_name}.#{name}", capability: self.class.capability_for(const_name)) if const_name && FORBIDDEN_SYNTHESIS_CONSTS.include?(const_name)
         end
 
         node.children.compact.each do |c|
           synthesize_safety_check_node(c, depth + 1) if c.respond_to?(:type)
         end
         true
+      end
+
+      def receiver_const_name(recv)
+        return nil unless recv.respond_to?(:type)
+
+        case recv.type.to_s.downcase.to_sym
+        when :const, :colon3 then recv.children[0]
+        when :colon2 then recv.children[1]
+        end
       end
 
       def reject_unsafe(node, detail = nil, capability:)

@@ -105,4 +105,22 @@ class TestTaskManagerLifetimeIssue1010 < Minitest::Test
   ensure
     manager&.dispose
   end
+
+  def test_context_reassignment_unregisters_prior_dispose_inverse_and_avoids_duplicates
+    ctx1 = Rubik::Runtime::Context.new
+    ctx2 = Rubik::Runtime::Context.new
+    manager = Rubik::Runtime::TaskManager.new(context: ctx1)
+    assert_equal 1, ctx1.disposable_count
+
+    manager.context = ctx2
+    assert_equal 0, ctx1.disposable_count, "reassigning context= must retract the prior context's dispose inverse"
+    assert_equal 1, ctx2.disposable_count
+
+    manager.context = ctx2
+    assert_equal 1, ctx2.disposable_count, "re-binding the same context must not stack duplicate inverses in Omega"
+  ensure
+    manager&.dispose
+    ctx1&.dispose unless ctx1&.disposed?
+    ctx2&.dispose unless ctx2&.disposed?
+  end
 end

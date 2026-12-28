@@ -4,7 +4,9 @@ require_relative "entry"
 
 module Rubik
   module Diagnostics
-    class Parser
+    module Parser
+      extend self
+
       # Match the FIRST ":line:col:" so a location mentioned inside the
       # diagnostic message cannot be mistaken for the file location. The
       # message tail is outside the matched portion, so colon-heavy input
@@ -14,10 +16,6 @@ module Rubik
       # Locate the syntax-error header by scan, not regex, to stay linear
       # on colon-heavy compiler output.
       SYNTAX_ERROR_MARKER = ": syntax error, unexpected ".b
-
-      def self.parse(output, lang = :unknown)
-        new.parse(output, lang)
-      end
 
       def parse(output, lang = :unknown)
         text = output.to_s

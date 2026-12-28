@@ -6,6 +6,7 @@ require_relative "formatter"
 require_relative "../text/message_shapes"
 require_relative "profiles"
 require_relative "provider_key"
+require_relative "tool_args_parser"
 require_relative "../text/content_blocks"
 require "json"
 
@@ -40,9 +41,7 @@ module Rubik
         log_capabilities(caps, target_model)
         chat_endpoint = chat_endpoint_for(caps)
 
-        req_headers = {}
-        @headers.each { |k, v| req_headers[k.to_s] = v.to_s }
-        req_headers.merge!(opts[:headers]) if opts[:headers].is_a?(Hash)
+        req_headers = build_request_headers(opts)
 
         payload = {
           model: target_model,
@@ -94,39 +93,7 @@ module Rubik
 
         # Issue #960: scalar/junk-entry tool_calls from the wire degrade
         # to no calls instead of crashing the batch turn.
-        raw_tool_calls = Text::MessageShapes.valid_tool_calls(msg["tool_calls"])
-        parsed_tool_calls = raw_tool_calls.map do |tc|
-          fn = tc["function"].is_a?(Hash) ? tc["function"] : {}
-          args = fn["arguments"]
-          malformed = nil
-          if args.is_a?(String)
-            begin
-              parsed = JSON.parse(args)
-              if parsed.is_a?(Hash)
-                args = parsed
-              else
-                malformed = args
-                args = {}
-              end
-            rescue JSON::ParserError
-              # Issue #55 3.4: the degrade carries the rejected payload so
-              # the executor can echo it back to the model in the error row.
-              malformed = args
-              args = {}
-            end
-          elsif !args.is_a?(Hash) && !args.nil?
-            malformed = args.to_s
-            args = {}
-          end
-          row = {
-            # No provider id → nil (issue #885); orchestrator mints ids.
-            "id" => ToolCallId.present(tc["id"]),
-            "tool" => fn["name"],
-            "args" => args || {}
-          }
-          row["malformed_args"] = malformed if malformed
-          row
-        end
+        parsed_tool_calls = parse_tool_calls(msg["tool_calls"])
 
         Response.new(
           text: msg_content,
@@ -161,9 +128,7 @@ module Rubik
 
         return to_enum(:stream_chat, messages, opts) unless block
 
-        req_headers = {}
-        @headers.each { |k, v| req_headers[k.to_s] = v.to_s }
-        req_headers.merge!(opts[:headers]) if opts[:headers].is_a?(Hash)
+        req_headers = build_request_headers(opts)
 
         timeout = opts[:timeout] || opts[:stream_timeout] || 120
         open_timeout = opts[:open_timeout] || 15
@@ -189,6 +154,28 @@ module Rubik
       end
 
       private
+
+      def build_request_headers(opts)
+        req_headers = {}
+        @headers.each { |k, v| req_headers[k.to_s] = v.to_s }
+        opts[:headers].each { |k, v| req_headers[k.to_s] = v.to_s } if opts[:headers].is_a?(Hash)
+        req_headers
+      end
+
+      def parse_tool_calls(raw_tool_calls)
+        Text::MessageShapes.valid_tool_calls(raw_tool_calls).map do |tc|
+          fn = tc["function"].is_a?(Hash) ? tc["function"] : {}
+          args, malformed = ToolArgsParser.parse(fn["arguments"])
+          row = {
+            # No provider id → nil (issue #885); orchestrator mints ids.
+            "id" => ToolCallId.present(tc["id"]),
+            "tool" => fn["name"],
+            "args" => args || {}
+          }
+          row["malformed_args"] = malformed if malformed
+          row
+        end
+      end
 
       # Ollama has no structured-output mapping at all, so response_schema
       # always fails loud here — even if a capability override claims

@@ -24,9 +24,6 @@ module Rubik
         # Failed-fiber retry budget/backoff (G4): the gate owns the
         # bookkeeping; the manager routes clear/attempt through it.
         @retry_gate = FiberRetryGate.new(@monitor, @context)
-        # name -> canonical coeffect keys injected; the reactive surface uses
-        # it to deactivate fibers gated on a retracted service (AGENTS.md §5).
-        @fiber_deps = {}
         @disposed = false
         # Set for the whole drain (issue #756): registration/provide stay
         # rejected while teardown runs, so a fiber cannot enter the registry
@@ -55,13 +52,10 @@ module Rubik
       # Monitor is reentrant: register_fiber stores the fiber and activates it
       # OUTSIDE the lock (reconcile_fiber), so backoff sleeps never serialize.
       def register_fiber(fiber)
-        deps = Array(fiber.inject).map { |n| n.to_s.downcase }
         previous = @monitor.synchronize do
           raise ContextDisposedError, "Cannot register fiber on a disposed Manager" if @disposed || @disposing
 
           old = @fibers[fiber.name]
-          @fiber_deps.delete(fiber.name) unless deps.empty?
-          @fiber_deps[fiber.name] = deps.to_set unless deps.empty?
           @fibers[fiber.name] = fiber
           @retry_gate.clear(fiber.name) # explicit re-registration resets the retry budget
           old
@@ -220,7 +214,6 @@ module Rubik
       # Detach a fiber + bookkeeping under the monitor; teardown is deferred.
       def detach_fiber(name_str)
         @monitor.synchronize do
-          @fiber_deps.delete(name_str)
           @retry_gate.clear(name_str)
           @fibers.delete(name_str)
         end

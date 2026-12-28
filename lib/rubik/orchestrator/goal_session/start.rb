@@ -32,7 +32,7 @@ module Rubik
           ctx.recorder&.record_user_turn("!goal #{goal_text}")
           goal_steps = custom_steps || Rubik::Config.get(ctx.config, "agent.goal_max_steps", 100).to_i
           routed = ctx.router.route(task_type: :goal, prompt: goal_text)
-          ctx.runtime_manager.provide(:llm_client, routed[:provider]) if routed[:provider]
+          ctx.runtime_manager.provide(Rubik::Coeffects::LLM_CLIENT, routed[:provider]) if routed[:provider]
 
           # Canlı hedef durumu: maestro ve alt ajanlar read_file
           # rubik://goal/state ile aynı anlık görüntüyü okur. Provide swap

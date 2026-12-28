@@ -102,7 +102,10 @@ module Rubik
 
           exhausted_payload = nil
           @monitor.synchronize do
-            @budget_cond.wait(timeout) if @state == :waiting_budget
+            deadline = mono_now + timeout
+            while @state == :waiting_budget && (remaining = deadline - mono_now).positive?
+              @budget_cond.wait(remaining)
+            end
             if @state == :waiting_budget
               transition!(:budget_exhausted)
               exhausted_payload = { id: @id, role: @role, state: @state, max_steps: @budget.max_steps,
@@ -121,7 +124,10 @@ module Rubik
             # the error-pause expiry: after error_wait_timeout with no grant,
             # fail the run so it becomes terminal and reapable.
             exhausted_ttl = budget_exhausted_ttl
-            @budget_cond.wait(exhausted_ttl) if @state == :budget_exhausted
+            deadline = mono_now + exhausted_ttl
+            while @state == :budget_exhausted && (remaining = deadline - mono_now).positive?
+              @budget_cond.wait(remaining)
+            end
             if @state == :budget_exhausted
               transition!(:failed)
               # The wait fact retires with its pause (issue #751): leaving it

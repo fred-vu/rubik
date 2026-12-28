@@ -206,49 +206,66 @@ module Rubik
           # Responses (never as Chat Completions), routed model included.
           custom = @registry.get(provider_name)
           if Profiles.normalize_identifier(@catalog_capabilities.stored_dialect_for(provider_name)) == "openai_responses" || custom.is_a?(OpenAIResponsesProvider)
-            routed_model = model_name || Profiles.normalize_model_name(custom.respond_to?(:model) ? custom.model : nil) || Profiles::DEFAULT_MODELS["openai"]
-            return OpenAIResponsesProvider.new(
-              name: custom.respond_to?(:name) && custom.name && !custom.name.to_s.empty? ? custom.name : provider_name,
-              endpoint: (custom.respond_to?(:endpoint) ? custom.endpoint : nil) || endpoint,
-              api_key: custom.respond_to?(:api_key) ? custom.api_key : nil,
-              api_key_env: custom.respond_to?(:api_key_env) ? custom.api_key_env : nil,
-              headers: global_headers.merge(custom.respond_to?(:headers) ? (custom.headers || {}) : {}),
-              model: routed_model,
-              dialect: "openai_responses",
-              capabilities: @catalog_capabilities.capabilities_for(provider_name, routed_model),
-              capability_overrides: @catalog_capabilities.stored_capability_overrides_for(provider_name),
-              catalog_capability_overrides: @catalog_capabilities.catalog_map_for(provider_name, custom)
-            )
+            return build_routed_responses_provider(provider_name, custom, model_name, endpoint, global_headers)
           end
 
           # Check for registered custom provider
           if custom && custom.class != OllamaProvider && custom.class != OpenAIProvider && custom.class != AnthropicProvider
-            return custom unless custom.instance_of?(OpenAICompatibleProvider)
-
-            merged_headers = global_headers.merge(custom.headers || {})
-            registered_endpoint = custom.endpoint
-            registered_endpoint = nil if registered_endpoint.nil? || registered_endpoint.to_s.empty?
-            routed_model = model_name || Profiles.normalize_model_name(custom.model)
-            return OpenAICompatibleProvider.new(
-              name: custom.name,
-              # The role spec's endpoint is often a stale copy of the provider's
-              # old base URL (the connect wizard writes it into models.<role>).
-              # Prefer the registered endpoint so the provider's key is never
-              # carried to a different host (issue #675).
-              endpoint: registered_endpoint || endpoint,
-              api_key: custom.api_key,
-              api_key_env: custom.api_key_env,
-              headers: merged_headers,
-              model: routed_model,
-              default_context_limit: custom.default_context_limit,
-              default_max_output_tokens: custom.default_max_output_tokens,
-              dialect: @catalog_capabilities.stored_dialect_for(provider_name),
-              capabilities: @catalog_capabilities.capabilities_for(provider_name, routed_model),
-              capability_overrides: @catalog_capabilities.stored_capability_overrides_for(provider_name),
-              catalog_capability_overrides: @catalog_capabilities.catalog_map_for(provider_name, custom)
-            )
+            return build_routed_custom_provider(provider_name, custom, model_name, endpoint, global_headers)
           end
 
+          build_routed_builtin_provider(provider_name, custom, spec, model_name, endpoint, global_headers)
+        end
+
+        private
+
+        def capability_kwargs_for(provider_name, model, custom = nil, dialect: nil)
+          {
+            dialect: dialect || @catalog_capabilities.stored_dialect_for(provider_name),
+            capabilities: @catalog_capabilities.capabilities_for(provider_name, model),
+            capability_overrides: @catalog_capabilities.stored_capability_overrides_for(provider_name),
+            catalog_capability_overrides: @catalog_capabilities.catalog_map_for(provider_name, custom)
+          }
+        end
+
+        def build_routed_responses_provider(provider_name, custom, model_name, endpoint, global_headers)
+          routed_model = model_name || Profiles.normalize_model_name(custom.respond_to?(:model) ? custom.model : nil) || Profiles::DEFAULT_MODELS["openai"]
+          OpenAIResponsesProvider.new(
+            name: custom.respond_to?(:name) && custom.name && !custom.name.to_s.empty? ? custom.name : provider_name,
+            endpoint: (custom.respond_to?(:endpoint) ? custom.endpoint : nil) || endpoint,
+            api_key: custom.respond_to?(:api_key) ? custom.api_key : nil,
+            api_key_env: custom.respond_to?(:api_key_env) ? custom.api_key_env : nil,
+            headers: global_headers.merge(custom.respond_to?(:headers) ? (custom.headers || {}) : {}),
+            model: routed_model,
+            **capability_kwargs_for(provider_name, routed_model, custom, dialect: "openai_responses")
+          )
+        end
+
+        def build_routed_custom_provider(provider_name, custom, model_name, endpoint, global_headers)
+          return custom unless custom.instance_of?(OpenAICompatibleProvider)
+
+          merged_headers = global_headers.merge(custom.headers || {})
+          registered_endpoint = custom.endpoint
+          registered_endpoint = nil if registered_endpoint.nil? || registered_endpoint.to_s.empty?
+          routed_model = model_name || Profiles.normalize_model_name(custom.model)
+          OpenAICompatibleProvider.new(
+            name: custom.name,
+            # The role spec's endpoint is often a stale copy of the provider's
+            # old base URL (the connect wizard writes it into models.<role>).
+            # Prefer the registered endpoint so the provider's key is never
+            # carried to a different host (issue #675).
+            endpoint: registered_endpoint || endpoint,
+            api_key: custom.api_key,
+            api_key_env: custom.api_key_env,
+            headers: merged_headers,
+            model: routed_model,
+            default_context_limit: custom.default_context_limit,
+            default_max_output_tokens: custom.default_max_output_tokens,
+            **capability_kwargs_for(provider_name, routed_model, custom)
+          )
+        end
+
+        def build_routed_builtin_provider(provider_name, custom, spec, model_name, endpoint, global_headers)
           case provider_name
           when "ollama"
             ollama_headers = (custom.respond_to?(:headers) ? custom.headers : nil) || global_headers
@@ -263,10 +280,7 @@ module Rubik
               model: routed_model,
               num_ctx: spec["num_ctx"] || (custom.is_a?(OllamaProvider) ? custom.num_ctx : nil),
               headers: ollama_headers,
-              dialect: @catalog_capabilities.stored_dialect_for(provider_name),
-              capabilities: @catalog_capabilities.capabilities_for(provider_name, routed_model),
-              capability_overrides: @catalog_capabilities.stored_capability_overrides_for(provider_name),
-              catalog_capability_overrides: @catalog_capabilities.catalog_map_for(provider_name, custom)
+              **capability_kwargs_for(provider_name, routed_model, custom)
             )
           when "openai"
             openai_headers = (custom.respond_to?(:headers) ? custom.headers : nil) || global_headers
@@ -282,11 +296,7 @@ module Rubik
             }
             openai_kwargs[:api_key] = custom.api_key if custom.respond_to?(:api_key)
             openai_kwargs[:api_key_env] = custom.api_key_env if custom.respond_to?(:api_key_env)
-            openai_kwargs[:dialect] = @catalog_capabilities.stored_dialect_for(provider_name)
-            openai_kwargs[:capabilities] = @catalog_capabilities.capabilities_for(provider_name, routed_model)
-            openai_kwargs[:capability_overrides] = @catalog_capabilities.stored_capability_overrides_for(provider_name)
-            openai_kwargs[:catalog_capability_overrides] = @catalog_capabilities.catalog_map_for(provider_name, custom)
-            OpenAIProvider.new(**openai_kwargs)
+            OpenAIProvider.new(**openai_kwargs, **capability_kwargs_for(provider_name, routed_model, custom))
           when "anthropic"
             anthropic_headers = (custom.respond_to?(:headers) ? custom.headers : nil) || global_headers
             # Same precedence as the openai branch (#556/#675): the registered
@@ -299,10 +309,7 @@ module Rubik
               headers: anthropic_headers,
               api_key: custom.respond_to?(:api_key) ? custom.api_key : nil,
               api_key_env: custom.respond_to?(:api_key_env) ? custom.api_key_env : nil,
-              dialect: @catalog_capabilities.stored_dialect_for(provider_name),
-              capabilities: @catalog_capabilities.capabilities_for(provider_name, routed_model),
-              capability_overrides: @catalog_capabilities.stored_capability_overrides_for(provider_name),
-              catalog_capability_overrides: @catalog_capabilities.catalog_map_for(provider_name, custom)
+              **capability_kwargs_for(provider_name, routed_model, custom)
             )
           else
             custom

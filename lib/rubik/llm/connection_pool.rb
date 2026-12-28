@@ -27,6 +27,7 @@ module Rubik
       @pool_mutex = Mutex.new
       @pool = {}
       @pool_locks = {}
+      @pool_lock_refs = Hash.new(0)
       @pool_locks_guard = Mutex.new
       @pool_owners = {}
       @pool_owners_guard = Mutex.new
@@ -58,65 +59,91 @@ module Rubik
         # to a private single-use connection (see the class comment).
         def with_connection(uri, timeout:, open_timeout:, &block)
           key = [uri.host, uri.port, uri.scheme == "https"]
-          lock = @pool_locks_guard.synchronize { @pool_locks[key] ||= Mutex.new }
-
-          # Only a genuine same-thread re-entry takes the private-connection
-          # path. A ThreadError raised by the caller's callback is an ordinary
-          # application error: it must propagate, never re-issue the request.
-          return with_private_connection(uri, timeout: timeout, open_timeout: open_timeout, &block) if owned_by_current_thread?(key)
-
-          unless lock.try_lock
-            # Held by another thread — re-check for a same-thread re-entry that
-            # landed between the first check and try_lock.
-            return with_private_connection(uri, timeout: timeout, open_timeout: open_timeout, &block) if owned_by_current_thread?(key)
-
-            if acquire_private_slot
-              begin
-                return with_private_connection(uri, timeout: timeout, open_timeout: open_timeout, &block)
-              ensure
-                release_private_slot
-              end
-            end
-
-            # Every private slot is in use — queue on the pooled session.
-            lock.lock
-          end
+          lock = acquire_lock(key)
 
           begin
-            @pool_owners_guard.synchronize { @pool_owners[key] = Thread.current }
-            http = @pool_mutex.synchronize { @pool[key] }
-            if http&.started?
-              http.read_timeout = timeout
-              http.open_timeout = open_timeout
-            else
-              http = default_http(uri, timeout: timeout, open_timeout: open_timeout)
-              http.keep_alive_timeout = CONNECTION_IDLE_TIMEOUT
-              http.start
-              @pool_mutex.synchronize { @pool[key] = http }
+            # Only a genuine same-thread re-entry takes the private-connection
+            # path. A ThreadError raised by the caller's callback is an ordinary
+            # application error: it must propagate, never re-issue the request.
+            return with_private_connection(uri, timeout: timeout, open_timeout: open_timeout, &block) if owned_by_current_thread?(key)
+
+            unless lock.try_lock
+              # Held by another thread — re-check for a same-thread re-entry that
+              # landed between the first check and try_lock.
+              return with_private_connection(uri, timeout: timeout, open_timeout: open_timeout, &block) if owned_by_current_thread?(key)
+
+              if acquire_private_slot
+                begin
+                  return with_private_connection(uri, timeout: timeout, open_timeout: open_timeout, &block)
+                ensure
+                  release_private_slot
+                end
+              end
+
+              # Every private slot is in use — queue on the pooled session.
+              lock.lock
             end
 
-            block.call(http)
-          rescue *integrity_lost_errors
-            drop(key, http)
-            raise
-          rescue ClientError => e
-            # A typed provider error raised mid-body also leaves the socket
-            # framing unknown, but its class must survive untouched. The
-            # marker set in stream_attempt carries that signal here.
-            drop(key, http) if e.respond_to?(:stream_integrity_lost?) && e.stream_integrity_lost?
-            raise
-          ensure
-            @pool_owners_guard.synchronize do
-              @pool_owners.delete(key) if @pool_owners[key].equal?(Thread.current)
+            begin
+              @pool_owners_guard.synchronize { @pool_owners[key] = Thread.current }
+              http = @pool_mutex.synchronize { @pool[key] }
+              if http&.started?
+                http.read_timeout = timeout
+                http.open_timeout = open_timeout
+              else
+                http = default_http(uri, timeout: timeout, open_timeout: open_timeout)
+                http.keep_alive_timeout = CONNECTION_IDLE_TIMEOUT
+                http.start
+                @pool_mutex.synchronize { @pool[key] = http }
+              end
+
+              block.call(http)
+            rescue *integrity_lost_errors
+              drop(key, http)
+              raise
+            rescue ClientError => e
+              # A typed provider error raised mid-body also leaves the socket
+              # framing unknown, but its class must survive untouched. The
+              # marker set in stream_attempt carries that signal here.
+              drop(key, http) if e.respond_to?(:stream_integrity_lost?) && e.stream_integrity_lost?
+              raise
+            ensure
+              @pool_owners_guard.synchronize do
+                @pool_owners.delete(key) if @pool_owners[key].equal?(Thread.current)
+              end
+              lock.unlock
             end
-            lock.unlock
+          ensure
+            release_lock(key, lock)
           end
         end
 
         def drop(key, http)
           @pool_mutex.synchronize { @pool.delete(key) if @pool[key].equal?(http) }
+          prune_idle_lock(key)
           http.finish if http&.started?
         rescue StandardError
+          nil
+        end
+
+        # Finishes every pooled Net::HTTP session and clears pool state so
+        # runtime disposal leaves no leaked sockets or unbounded per-host maps.
+        def close_all
+          sessions = @pool_mutex.synchronize do
+            values = @pool.values
+            @pool.clear
+            values
+          end
+          @pool_locks_guard.synchronize do
+            @pool_locks.clear
+            @pool_lock_refs.clear
+          end
+          @pool_owners_guard.synchronize { @pool_owners.clear }
+          sessions.each do |http|
+            http.finish if http&.started?
+          rescue StandardError
+            nil
+          end
           nil
         end
 
@@ -150,6 +177,39 @@ module Rubik
 
         def owned_by_current_thread?(key)
           @pool_owners_guard.synchronize { @pool_owners[key].equal?(Thread.current) }
+        end
+
+        def acquire_lock(key)
+          @pool_locks_guard.synchronize do
+            lock = (@pool_locks[key] ||= Mutex.new)
+            @pool_lock_refs[key] += 1
+            lock
+          end
+        end
+
+        def release_lock(key, lock)
+          @pool_locks_guard.synchronize do
+            next unless @pool_locks[key].equal?(lock)
+
+            refs = (@pool_lock_refs[key] -= 1)
+            @pool_lock_refs.delete(key) if refs <= 0
+            next if refs.positive? || lock.locked?
+
+            @pool_mutex.synchronize do
+              @pool_locks.delete(key) unless @pool.key?(key)
+            end
+          end
+        end
+
+        def prune_idle_lock(key)
+          @pool_locks_guard.synchronize do
+            lock = @pool_locks[key]
+            next if lock.nil? || @pool_lock_refs[key].positive? || lock.locked?
+
+            @pool_mutex.synchronize do
+              @pool_locks.delete(key) unless @pool.key?(key)
+            end
+          end
         end
 
         def with_private_connection(uri, timeout:, open_timeout:, &block)

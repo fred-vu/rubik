@@ -32,4 +32,17 @@ class TestCLI < Minitest::Test
     assert status.success?, "bin/rubik --color --no-color --version failed: #{stderr}"
     assert_includes stdout, "NO_COLOR=1"
   end
+
+  def test_version_flag_does_not_eagerly_load_full_rubik
+    require "open3"
+    probe = <<~RUBY
+      ARGV.replace(["--version"])
+      at_exit { puts "SHELL_LOADED=\#{defined?(Rubik::REPL::Shell) ? 'YES' : 'NO'}" }
+      load File.expand_path("bin/rubik")
+    RUBY
+    stdout, stderr, status = Open3.capture3(RbConfig.ruby, "-e", probe)
+    assert status.success?, "bin/rubik --version failed: #{stderr}"
+    assert_includes stdout, "rubik version #{Rubik::VERSION}"
+    assert_includes stdout, "SHELL_LOADED=NO"
+  end
 end

@@ -31,6 +31,12 @@ module Rubik
     # Fast-path probe for anything {.strip} must rewrite.
     STRIP_TARGET_RE = /[\e\u0080-\u009f\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/
 
+    # Combined single-pass sanitizer: ANSI escape sequences are matched first
+    # so terminators like BEL (\a) inside OSC sequences are consumed with the
+    # escape sequence, while standalone C0 control bytes are stripped in the
+    # same pass (issue #775).
+    SANITIZE_RE = Regexp.union(ANSI_ESCAPE_RE, CONTROL_CHARS_RE)
+
     module_function
 
     # Strips ANSI escape sequences and non-layout control bytes from +str+.
@@ -45,9 +51,8 @@ module Rubik
                 end
       return cleaned unless cleaned.match?(STRIP_TARGET_RE)
 
-      # Drop escape families first, then overstrike/control bytes so a
-      # backspaced payload cannot hide text on the terminal (issue #775).
-      cleaned.gsub(ANSI_ESCAPE_RE, "").gsub(CONTROL_CHARS_RE, "")
+      # Single-pass removal of escape families and overstrike/control bytes.
+      cleaned.gsub(SANITIZE_RE, "")
     end
   end
 end

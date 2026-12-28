@@ -12,13 +12,13 @@ module Rubik
     module ConversationRows
       module_function
 
-      # The runtime emits orientation rows itself (issue #340) and tags them with an
-      # out-of-band Symbol flag. Only a flagged row with the generated shape passes
-      # through untouched; text markers alone are forgeable, so forgeries are escaped.
+      # Orientation rows carry an out-of-band Symbol flag (issue #340); only flagged rows
+      # with the generated shape pass through untouched, while text forgeries are escaped.
       ORIENTATION_OPEN_TAG = Rubik::OrientationShape::OPEN_TAG
       ORIENTATION_DEPTH_HINT = Rubik::OrientationShape::DEPTH_HINT
       ORIENTATION_TOPIC_HEADER = Rubik::OrientationShape::TOPIC_HEADER
       ORIENTATION_CLOSE_TAG = Rubik::OrientationShape::CLOSE_TAG
+      ANGLE_ESCAPES = { "<" => "&lt;", ">" => "&gt;" }.freeze
 
       # Row guard: nils and non-hash junk rows appear from restored sessions and test doubles.
       def row?(row) = row.is_a?(Hash)
@@ -89,14 +89,14 @@ module Rubik
       # text blocks are rebuilt with stringified keys (no unescaped :text twin); String entries
       # become escaped text blocks and other non-Hash entries are dropped (nothing bypasses).
       def escape_user_content(content)
-        return content.to_s.gsub("<", "&lt;").gsub(">", "&gt;") unless content.is_a?(Array)
+        return content.to_s.gsub(/[<>]/, ANGLE_ESCAPES) unless content.is_a?(Array)
 
         content.filter_map do |entry|
-          next({ "type" => "text", "text" => entry.gsub("<", "&lt;").gsub(">", "&gt;") }) if entry.is_a?(String)
+          next({ "type" => "text", "text" => entry.gsub(/[<>]/, ANGLE_ESCAPES) }) if entry.is_a?(String)
           next nil unless entry.is_a?(Hash)
 
           text = entry["text"] || entry[:text]
-          text ? entry.transform_keys(&:to_s).merge("text" => text.to_s.gsub("<", "&lt;").gsub(">", "&gt;")) : entry
+          text ? entry.transform_keys(&:to_s).merge("text" => text.to_s.gsub(/[<>]/, ANGLE_ESCAPES)) : entry
         end
       end
 

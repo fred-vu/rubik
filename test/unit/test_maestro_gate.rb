@@ -223,4 +223,30 @@ class TestMaestroGate < Minitest::Test
     assert @buffer_manager.dirty?, "blocked maestro call must not flush dirty buffers via pre-execution AutoApply"
     refute File.exist?(File.join(@ws_root, "staged.txt")), "staged file must not be written to disk"
   end
+
+  def test_gate_reads_config_directly_when_shell_is_nil
+    registry = @registry
+    buffer = @buffer_manager
+    history = @history
+    cfg = { "subagents" => { "maestro_gate" => false } }
+    loop_mock = Object.new
+    loop_mock.define_singleton_method(:tool_registry) { registry }
+    loop_mock.define_singleton_method(:buffer_manager) { buffer }
+    loop_mock.define_singleton_method(:shell) { nil }
+    loop_mock.define_singleton_method(:config) { cfg }
+    loop_mock.define_singleton_method(:on_step) { ->(_ev) {} }
+    loop_mock.define_singleton_method(:lsp_manager) { nil }
+    loop_mock.define_singleton_method(:history) { history }
+    loop_mock.define_singleton_method(:step_count) { 1 }
+    loop_mock.define_singleton_method(:max_steps) { 40 }
+    loop_mock.define_singleton_method(:total_tokens) { 0 }
+    invalid_count = 0
+    loop_mock.define_singleton_method(:invalid_tool_count) { invalid_count }
+    loop_mock.define_singleton_method(:invalid_tool_count=) { |v| invalid_count = v }
+    loop_mock.define_singleton_method(:last_turn_streamed) { false }
+
+    exec = Rubik::Orchestrator::StepExecutor.new(loop_mock)
+    exec.execute_single_tool_call({ "tool" => "write_file", "args" => { "path" => "direct.txt", "content" => "ok" }, "id" => "c-dir" }, "")
+    assert_equal :ok, @history.last[:status], "maestro_gate must honor @deps.config even when @deps.shell is nil"
+  end
 end

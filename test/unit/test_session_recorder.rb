@@ -247,4 +247,24 @@ class TestSessionRecorder < Minitest::Test
     assert File.exist?(target)
     assert File.symlink?(link)
   end
+
+  def test_switch_session_file_preserves_symlinked_empty_session_file
+    skip "symlinks unavailable on this platform" if Gem.win_platform?
+
+    target = File.join(@temp_dir, "symlink_target.jsonl")
+    File.binwrite(target, "#{JSON.dump({ 'type' => 'session_start', 'payload' => {} })}\n")
+    link = File.join(@temp_dir, "symlink_current.jsonl")
+    begin
+      File.symlink(target, link)
+    rescue SystemCallError
+      skip "symlink creation unavailable"
+    end
+    @recorder.instance_variable_set(:@session_file, link)
+
+    next_file = File.join(@temp_dir, "next_session.jsonl")
+    @recorder.switch_session_file(next_file, cleanup_empty_current: true)
+
+    assert File.exist?(target), "switch_session_file must not delete symlink target"
+    assert File.symlink?(link), "switch_session_file must delegate to discard_if_empty! symlink guard"
+  end
 end

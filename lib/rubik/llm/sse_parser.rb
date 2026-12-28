@@ -117,12 +117,14 @@ module Rubik
       # there is no next feed, so the trailing \r is a real separator.
       def drain_complete_events(final:)
         events = []
+        pos = 0
+        buf_size = @buffer.bytesize
         if @sse_mode
-          while (m = @buffer.match(SSE_EVENT_SEP_BIN))
-            break if !final && m.end(0) == @buffer.bytesize && @buffer.end_with?("\r".b)
+          while (m = @buffer.match(SSE_EVENT_SEP_BIN, pos))
+            break if !final && m.end(0) == buf_size && @buffer.end_with?("\r".b)
 
-            event_block = @buffer.byteslice(0, m.begin(0))
-            @buffer = @buffer.byteslice(m.end(0)..-1) || String.new(encoding: Encoding::ASCII_8BIT)
+            event_block = @buffer.byteslice(pos, m.begin(0) - pos)
+            pos = m.end(0)
             parsed = parse_event(event_block)
             next unless parsed
 
@@ -130,9 +132,10 @@ module Rubik
             @any_event = true
           end
         else
-          while (idx = @buffer.index(@terminator_bin))
-            event_block = @buffer.byteslice(0, idx)
-            @buffer = @buffer.byteslice((idx + @terminator_bin.bytesize)..-1) || String.new(encoding: Encoding::ASCII_8BIT)
+          term_size = @terminator_bin.bytesize
+          while (idx = @buffer.index(@terminator_bin, pos))
+            event_block = @buffer.byteslice(pos, idx - pos)
+            pos = idx + term_size
             parsed = parse_event(event_block)
             next unless parsed
 
@@ -140,6 +143,7 @@ module Rubik
             @any_event = true
           end
         end
+        @buffer = @buffer.byteslice(pos..-1) || String.new(encoding: Encoding::ASCII_8BIT) if pos.positive?
         events
       end
 

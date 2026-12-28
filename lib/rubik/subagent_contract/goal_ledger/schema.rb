@@ -13,54 +13,46 @@ module Rubik
       # `allow_null: true` alanlara null ATANABİLİR (null asla silmez —
       # silme yalnız remove op'udur), `managed: true` root alanlarına patch
       # pointer'ı yazamaz (rev savunması).
-      class FieldSpec
-        attr_reader :type, :enum, :max_len, :optional, :allow_null, :managed
-
+      FieldSpec = Data.define(:type, :enum, :max_len, :optional, :allow_null, :managed) do
         def initialize(type:, enum: nil, max_len: nil, optional: false, allow_null: false, managed: false)
-          @type = type
-          @enum = enum&.dup&.freeze
-          @max_len = max_len
-          @optional = optional
-          @allow_null = allow_null
-          @managed = managed
-          freeze
+          super(
+            type: type,
+            enum: enum&.dup&.freeze,
+            max_len: max_len,
+            optional: optional,
+            allow_null: allow_null,
+            managed: managed
+          )
         end
       end
 
       # Liste-section öğe şekli: fields (ad → FieldSpec) + id_field
       # (nil olmayan değer => koleksiyon içinde uniqueluk kuralı).
-      class ItemSpec
-        attr_reader :fields, :id_field
-
+      ItemSpec = Data.define(:fields, :id_field) do
         def initialize(fields:, id_field: nil)
-          @fields = fields.to_a.to_h { |name, spec| [name.dup.freeze, spec] }.freeze
-          @id_field = id_field&.dup&.freeze
-          freeze
+          super(
+            fields: fields.to_a.to_h { |name, spec| [name.dup.freeze, spec] }.freeze,
+            id_field: id_field&.dup&.freeze
+          )
         end
       end
 
       # Section şekli: ya item'lı liste (item:) ya da düz string listesi
       # (scalar: + max_len:). İkisi birden olmaz.
-      class SectionSpec
-        attr_reader :item, :scalar, :max_len
-
+      SectionSpec = Data.define(:item, :scalar, :max_len) do
         def initialize(item: nil, scalar: nil, max_len: nil)
           raise ArgumentError, "a section is either an item list or a scalar list" if item && scalar
 
-          @item = item
-          @scalar = scalar
-          @max_len = max_len
-          freeze
+          super
         end
       end
 
-      class Schema
-        attr_reader :root_scalars, :sections
-
+      Schema = Data.define(:root_scalars, :sections) do
         def initialize(root_scalars:, sections:)
-          @root_scalars = root_scalars.to_a.to_h { |name, spec| [name.dup.freeze, spec] }.freeze
-          @sections = sections.to_a.to_h { |name, spec| [name.dup.freeze, spec] }.freeze
-          freeze
+          super(
+            root_scalars: root_scalars.to_a.to_h { |name, spec| [name.dup.freeze, spec] }.freeze,
+            sections: sections.to_a.to_h { |name, spec| [name.dup.freeze, spec] }.freeze
+          )
         end
 
         # ÖRNEK goal şeması (C'nin ship ettiği örnek): beş section + iki root
