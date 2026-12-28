@@ -49,8 +49,10 @@ module Rubik
         # #686: mark only an actually delivered answer, so a late error in
         # the settle tail cannot append a contradictory failed-turn row.
         @turn_outcome_recorded = true
-        @conversation_history << { role: "user", content: user_text }
-        @conversation_history << { role: "assistant", content: assistant_content.to_s }
+        with_conversation_history_lock do
+          @conversation_history << { role: "user", content: user_text }
+          @conversation_history << { role: "assistant", content: assistant_content.to_s }
+        end
         trim_conversation_window!
         # Same one policy as the input record (shell.rb): replayed turns
         # hydrate the conversation window but must not re-record events

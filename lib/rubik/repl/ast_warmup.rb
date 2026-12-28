@@ -88,7 +88,7 @@ module Rubik
       # perform_warm_ast_graph's delta-scan -> index -> purge -> save_to_cache
       # chain, and #kill would abort it between save_to_cache and completion,
       # leaving a partially written / inconsistent cache (AGENTS.md §5 leaked
-      # side-effects + partial-write). The worker checks @indexer_stop_requested
+      # side-effects + partial-write). The worker checks stop_token[:requested]
       # before committing the cache; here we only request + graceful-join.
       def stop_background_indexer
         runs = active_indexer_runs

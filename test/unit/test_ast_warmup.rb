@@ -96,8 +96,8 @@ class TestAstWarmup < Minitest::Test
       release.pop
       observed_tokens << stop_token[:requested]
     end
-    @host.define_singleton_method(:join_indexer_safely) do |_timeout = nil, thread: nil|
-      thread&.alive? ? :timeout : :ok
+    @host.define_singleton_method(:join_indexer_safely) do |_timeout = nil|
+      @indexer_thread&.alive? ? :timeout : :ok
     end
 
     first_thr = @host.warm_ast_graph(async: true)

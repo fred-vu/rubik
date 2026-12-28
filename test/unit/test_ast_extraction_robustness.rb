@@ -27,31 +27,34 @@ class TestASTExtractionRobustness < Minitest::Test
   end
 
   def test_warmup_marks_graph_failed_when_indexing_overflows_the_stack
+    overflow_raised = false
     host = Class.new do
       include Rubik::REPL::AstWarmup
 
       attr_reader :ast_graph, :indexer_thread
 
-      def initialize
+      def initialize(on_overflow)
         @ast_graph = Rubik::AST::Graph.new
-        @indexer_stop_requested = false
         @indexer_thread = nil
         @runtime_manager = nil
         @cache_store = nil
+        @on_overflow = on_overflow
       end
 
       def debug_warn(_message); end
 
-      def perform_warm_ast_graph
+      def perform_warm_ast_graph(**)
+        @on_overflow.call
         raise SystemStackError, "stack level too deep"
       end
-    end.new
+    end.new(-> { overflow_raised = true })
 
     host.warm_ast_graph(async: true)
     thread = host.indexer_thread
     thread.join(2)
 
     refute thread.alive?
+    assert overflow_raised, "perform_warm_ast_graph must actually execute and raise SystemStackError"
     assert_equal :failed, host.ast_graph.warmup_status[:state]
   end
 

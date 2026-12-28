@@ -129,8 +129,10 @@ module Rubik
         pointer = Rubik::Text::FullTextPointer.attach(
           store: store, full_text: output_text, trunc: trunc, title: "bang command output: #{parsed.command_name}"
         )
-        @conversation_history << { role: "user", content: clean_raw.delete_prefix("!") } # bangs stay out of LLM history; recorder keeps the literal
-        @conversation_history << { role: "assistant", content: trunc[:truncated] ? "#{trunc[:text]}#{pointer}" : output_text }
+        with_conversation_history_lock do
+          @conversation_history << { role: "user", content: clean_raw.delete_prefix("!") } # bangs stay out of LLM history; recorder keeps the literal
+          @conversation_history << { role: "assistant", content: trunc[:truncated] ? "#{trunc[:text]}#{pointer}" : output_text }
+        end
         trim_conversation_window!
       end
 

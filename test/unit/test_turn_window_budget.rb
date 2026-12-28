@@ -179,6 +179,28 @@ class TestTurnWindowBudget < Minitest::Test
     assert_equal "tool", harness.conversation_history.last[:role]
   end
 
+  def test_record_turn_outcome_appends_pair_under_subagent_notices_mutex
+    harness = RacingTrimHarness.new([], nil)
+    lock_calls = 0
+    pair_appended_inside_lock = false
+    mutex = Object.new
+    mutex.define_singleton_method(:synchronize) do |&block|
+      lock_calls += 1
+      before_size = harness.conversation_history.size
+      result = block.call
+      pair_appended_inside_lock = true if lock_calls == 1 && harness.conversation_history.size == before_size + 2
+      result
+    end
+    router = Object.new
+    router.define_singleton_method(:subagent_notices_mutex) { mutex }
+    harness.notice_router = router
+
+    harness.record_turn_outcome!("hello", "world")
+
+    assert pair_appended_inside_lock, "record_turn_outcome! must append user/assistant pair inside subagent_notices_mutex"
+    assert_operator lock_calls, :>=, 2
+  end
+
   def test_trim_merges_markers_from_other_compaction_paths
     window = build_pairs(25)
     window.insert(2, { role: "user", content: '<compacted_summary count="7" />' })
