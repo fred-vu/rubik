@@ -53,6 +53,12 @@ module Rubik
         Rubik::REPL::CommandContext.new(self)
       end
 
+      # Lifecycle cmds + goal/plan (which self-manage their own history
+      # turns). Issue #757: checked against the RESOLVED command name so an
+      # alias to an untracked lifecycle command ("k" -> "clear") takes the
+      # same untracked branch.
+      UNTRACKED_COMMANDS = ["quit", "exit", "clear", "reset", "goal", "plan"].freeze
+
       def execute_command(parsed)
         # Plan 109 staleness rule: this turn's context already includes the
         # idle-injected notices in @conversation_history — a surviving
@@ -66,86 +72,80 @@ module Rubik
         cmd_name = @plugin_manager ? @plugin_manager.resolve_alias(normalized) : normalized
         cmd_meta = @command_registry.lookup(cmd_name)
 
-        if cmd_meta
-          @hooks.trigger(:before_command, parsed.command_name, parsed.args)
+        return render_unknown_command(parsed, normalized) unless cmd_meta
 
-          # Lifecycle cmds + goal/plan (which self-manage their own history
-          # turns). Issue #757: the check must see the RESOLVED command name —
-          # an alias to an untracked lifecycle command ("k" -> "clear") must
-          # take the same untracked branch, or the cleared window gets the
-          # command's own output pushed back as a user/assistant pair and a
-          # repl_command row is recorded.
-          untracked_commands = ["quit", "exit", "clear", "reset", "goal", "plan"]
-          # Issue #1257: handler invocation goes through CommandRunner (the
-          # same dispatcher embedders use) with the Shell as host; branch
-          # policy below (capture, recorder, history, hooks, spinner) stays
-          # Shell-owned and byte-identical to the pre-runner dispatch.
-          runner = Rubik::REPL::CommandRunner.new(registry: @command_registry, host: command_runner_host)
-          if untracked_commands.include?(cmd_name)
-            begin
-              result = runner.run(parsed, output: @output)
-            ensure
-              # !goal dahil lifecycle komutları tracked dal ile aynı spinner
-              # garantisini taşır (field incident 2026-10-12: !goal'ten kaçan
-              # ClientError'da öksüz spinner terminali kilitli gösterdi).
-              kill_command_spinner!
-            end
-            settle_command_result!(result)
-          else
-            captured = StringIO.new
-            begin
-              # Built INSIDE the capture swap so ctx.out is the TeeIO — the
-              # handler's prints reach the recorder and LLM-history truncation.
-              result = runner.run(parsed, output: TeeIO.new(@output, captured))
-            ensure
-              # A command (!plan/!goal) may leave a live spinner if it died mid-wait.
-              kill_command_spinner!
-            end
-            settle_command_result!(result)
-            output_text = captured.string.strip
-            if result[:status] == :ok && !output_text.empty?
-              clean_raw = Rubik::Redactor.redact(parsed.raw)
-              # Issue #757: replay re-executes recorded commands for history
-              # hydration, but must not re-record them into the live session
-              # — this is the only recorder write without the @replaying
-              # guard, and the row lands in the very JSONL file !replay is
-              # iterating. Every sibling recorder write carries the guard.
-              @recorder&.record_repl_command(clean_raw, output_text) unless @replaying
-              # Plan 61 D-8: bound what a bang command leaves in LLM memory; the recorder keeps the full text.
-              max_chars = Rubik::Config.get(@config, "tools.max_output_chars", Rubik::Text::Truncator::DEFAULT_MAX_CHARS)
-              # Deliberately context-scoped (issue #349 F8): truncation_strategy is a
-              # tool-output contract (the two orchestrator planes); bang-command echo
-              # is REPL history capture and stays head_tail, outside the knob's promise.
-              trunc = Rubik::Text::Truncator.truncate(output_text, max_chars: max_chars, strategy: :head_tail)
-              store_ctx = @runtime_manager&.context
-              # Coeffects.get is nil-safe: an unwired context yields nil and the
-              # pointer seam stays a no-op (byte-identical output).
-              store = Rubik::Coeffects.get(store_ctx, Rubik::Coeffects::STORAGE_STORE)
-              pointer = Rubik::Text::FullTextPointer.attach(
-                store: store, full_text: output_text, trunc: trunc, title: "bang command output: #{parsed.command_name}"
-              )
-              @conversation_history << { role: "user", content: clean_raw.delete_prefix("!") } # bangs stay out of LLM history; recorder keeps the literal
-              @conversation_history << { role: "assistant", content: trunc[:truncated] ? "#{trunc[:text]}#{pointer}" : output_text }
-              trim_conversation_window!
-            end
-          end
+        @hooks.trigger(:before_command, parsed.command_name, parsed.args)
 
-          @hooks.trigger(:after_command, parsed.command_name, parsed.args)
-          reap_dead_kernel_units!
-          result
+        # Issue #1257: handler invocation goes through CommandRunner (the
+        # same dispatcher embedders use) with the Shell as host; branch
+        # policy below (capture, recorder, history, hooks, spinner) stays
+        # Shell-owned and byte-identical to the pre-runner dispatch.
+        runner = Rubik::REPL::CommandRunner.new(registry: @command_registry, host: command_runner_host)
+        if UNTRACKED_COMMANDS.include?(cmd_name)
+          result = run_command_with_spinner_cleanup(runner, parsed, output: @output)
+          settle_command_result!(result)
         else
-          # Issue #1022: a bounded did-you-mean hint replaces the full 24+
-          # command dump. `normalized` (not the raw parsed name) keeps the
-          # #985 NBSP/UTF-8 normalization contract.
-          near = Rubik::Text::FuzzyMatcher.best_matches(normalized, @command_registry.names, limit: 3)
-          hint = if near.empty?
-                   ""
-                 else
-                   names = near.map { |c| "!#{c}" }.join(" or ")
-                   " Did you mean #{names}?"
-                 end
-          @output.puts "Unknown command: !#{parsed.command_name}.#{hint} (see !help)."
+          captured = StringIO.new
+          # Built INSIDE the capture swap so ctx.out is the TeeIO — the
+          # handler's prints reach the recorder and LLM-history truncation.
+          result = run_command_with_spinner_cleanup(runner, parsed, output: TeeIO.new(@output, captured))
+          settle_command_result!(result)
+          output_text = captured.string.strip
+          record_command_output(parsed, output_text) if result[:status] == :ok && !output_text.empty?
         end
+
+        @hooks.trigger(:after_command, parsed.command_name, parsed.args)
+        reap_dead_kernel_units!
+        result
+      end
+
+      def run_command_with_spinner_cleanup(runner, parsed, output:)
+        runner.run(parsed, output: output)
+      ensure
+        # !goal dahil lifecycle komutları tracked dal ile aynı spinner
+        # garantisini taşır (field incident 2026-10-12: !goal'ten kaçan
+        # ClientError'da öksüz spinner terminali kilitli gösterdi).
+        kill_command_spinner!
+      end
+
+      def record_command_output(parsed, output_text)
+        clean_raw = Rubik::Redactor.redact(parsed.raw)
+        # Issue #757: replay re-executes recorded commands for history
+        # hydration, but must not re-record them into the live session
+        # — this is the only recorder write without the @replaying
+        # guard, and the row lands in the very JSONL file !replay is
+        # iterating. Every sibling recorder write carries the guard.
+        @recorder&.record_repl_command(clean_raw, output_text) unless @replaying
+        # Plan 61 D-8: bound what a bang command leaves in LLM memory; the recorder keeps the full text.
+        max_chars = Rubik::Config.get(@config, "tools.max_output_chars", Rubik::Text::Truncator::DEFAULT_MAX_CHARS)
+        # Deliberately context-scoped (issue #349 F8): truncation_strategy is a
+        # tool-output contract (the two orchestrator planes); bang-command echo
+        # is REPL history capture and stays head_tail, outside the knob's promise.
+        trunc = Rubik::Text::Truncator.truncate(output_text, max_chars: max_chars, strategy: :head_tail)
+        store_ctx = @runtime_manager&.context
+        # Coeffects.get is nil-safe: an unwired context yields nil and the
+        # pointer seam stays a no-op (byte-identical output).
+        store = Rubik::Coeffects.get(store_ctx, Rubik::Coeffects::STORAGE_STORE)
+        pointer = Rubik::Text::FullTextPointer.attach(
+          store: store, full_text: output_text, trunc: trunc, title: "bang command output: #{parsed.command_name}"
+        )
+        @conversation_history << { role: "user", content: clean_raw.delete_prefix("!") } # bangs stay out of LLM history; recorder keeps the literal
+        @conversation_history << { role: "assistant", content: trunc[:truncated] ? "#{trunc[:text]}#{pointer}" : output_text }
+        trim_conversation_window!
+      end
+
+      def render_unknown_command(parsed, normalized)
+        # Issue #1022: a bounded did-you-mean hint replaces the full 24+
+        # command dump. `normalized` (not the raw parsed name) keeps the
+        # #985 NBSP/UTF-8 normalization contract.
+        near = Rubik::Text::FuzzyMatcher.best_matches(normalized, @command_registry.names, limit: 3)
+        hint = if near.empty?
+                 ""
+               else
+                 names = near.map { |c| "!#{c}" }.join(" or ")
+                 " Did you mean #{names}?"
+               end
+        @output.puts "Unknown command: !#{parsed.command_name}.#{hint} (see !help)."
       end
 
       # Plan 109 Faz B4: marker prefix makes the system-initiated origin

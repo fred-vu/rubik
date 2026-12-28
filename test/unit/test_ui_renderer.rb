@@ -204,4 +204,14 @@ class TestUIRenderer < Minitest::Test
     refute_includes out, "\e[2J"
     assert_includes out, "evil.rb"
   end
+
+  def test_tool_call_strips_ansi_escapes_from_tool_name
+    ev = { type: :tool_call, tool: "\e]52;c;YQ==\arun_\e[2Jcommand",
+           args: { "cmd" => "ls" },
+           step: 1, max_steps: 40, call_id: "call_tool_esc" }
+    out = renderer.render(ev)
+    refute_includes out, "\e]52;"
+    refute_includes out, "\e[2J"
+    assert_includes out, "run_command"
+  end
 end

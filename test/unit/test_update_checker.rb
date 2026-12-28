@@ -246,4 +246,24 @@ class TestUpdateChecker < Minitest::Test
     assert_silent { thread.join(2) }
     refute thread.alive?
   end
+
+  def test_lifecycle_maybe_check_for_updates_handles_nil_thread_without_crashing_on_dispose
+    output = StringIO.new
+    config = Rubik::Config.new(root_dir: @tmp_dir)
+    ctx = Rubik::Runtime::Context.new
+    runtime_manager = Struct.new(:context).new(ctx)
+
+    nil_checker = Object.new
+    nil_checker.define_singleton_method(:check_async) { nil }
+
+    host = Object.new
+    host.extend(Rubik::REPL::Lifecycle)
+    host.instance_variable_set(:@config, config)
+    host.instance_variable_set(:@output, output)
+    host.instance_variable_set(:@runtime_manager, runtime_manager)
+
+    assert_nil host.maybe_check_for_updates!(checker: nil_checker)
+    assert_equal 0, ctx.disposable_count
+    ctx.dispose
+  end
 end

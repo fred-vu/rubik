@@ -69,7 +69,7 @@ class TestWorkspaceTrust < Minitest::Test
       preload = File.join(dir, "deny_trust.rb")
       File.write(preload, <<~RUBY)
         require "rubik/cli/workspace_trust"
-        class Rubik::CLI::WorkspaceTrust
+        module Rubik::CLI::WorkspaceTrust
           def self.authorize!(**) = false
         end
       RUBY
@@ -90,7 +90,7 @@ class TestWorkspaceTrust < Minitest::Test
       preload = File.join(dir, "deny_trust.rb")
       File.write(preload, <<~RUBY)
         require "rubik/cli/workspace_trust"
-        class Rubik::CLI::WorkspaceTrust
+        module Rubik::CLI::WorkspaceTrust
           def self.authorize!(**) = false
         end
       RUBY
@@ -111,7 +111,7 @@ class TestWorkspaceTrust < Minitest::Test
       File.write(preload, <<~RUBY)
         require "rubik/cli/workspace_trust"
         require "rubik/repl/shell"
-        class Rubik::CLI::WorkspaceTrust
+        module Rubik::CLI::WorkspaceTrust
           def self.authorize!(**) = true
         end
         class Rubik::REPL::Shell

@@ -142,6 +142,43 @@ class TestTurnWindowBudget < Minitest::Test
     assert_includes harness.conversation_history, notice
   end
 
+  def test_trim_assigns_conversation_history_inside_mutex_critical_section
+    harness = RacingTrimHarness.new(build_pairs(25), nil)
+    original_array = harness.conversation_history
+    replaced_inside_lock = false
+    mutex = Object.new
+    mutex.define_singleton_method(:synchronize) do |&block|
+      result = block.call
+      replaced_inside_lock = !harness.conversation_history.equal?(original_array)
+      result
+    end
+    router = Object.new
+    router.define_singleton_method(:subagent_notices_mutex) { mutex }
+    harness.notice_router = router
+
+    harness.trim_conversation_window!
+
+    assert replaced_inside_lock, "@conversation_history must be replaced inside subagent_notices_mutex"
+  end
+
+  def test_merge_turn_tool_history_synchronizes_under_subagent_notices_mutex
+    harness = RacingTrimHarness.new([{ role: "user", content: "hi" }], nil)
+    lock_calls = 0
+    mutex = Object.new
+    mutex.define_singleton_method(:synchronize) do |&block|
+      lock_calls += 1
+      block.call
+    end
+    router = Object.new
+    router.define_singleton_method(:subagent_notices_mutex) { mutex }
+    harness.notice_router = router
+
+    turn_history = [{ role: "tool", content: "tool output" }]
+    assert_equal true, harness.merge_turn_tool_history!(turn_history)
+    assert_operator lock_calls, :>=, 2, "merge_turn_tool_history! and trim_conversation_window! must both synchronize"
+    assert_equal "tool", harness.conversation_history.last[:role]
+  end
+
   def test_trim_merges_markers_from_other_compaction_paths
     window = build_pairs(25)
     window.insert(2, { role: "user", content: '<compacted_summary count="7" />' })

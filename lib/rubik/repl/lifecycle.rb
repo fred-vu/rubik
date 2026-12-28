@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "forwardable"
 require_relative "../events"
 require_relative "../log"
 require_relative "../platform"
@@ -26,6 +27,8 @@ module Rubik
     # (and the bare-Lifecycle test-double harnesses) stay unchanged. The
     # router owns the queue/mutex/token concurrency state.
     module Lifecycle
+      extend Forwardable
+
       # Explicit live-state readers for NoticeRouter (issue #1094). Real
       # Shell overrides these with its own accessors; bare doubles that
       # include/extend Lifecycle get them here instead of forcing production
@@ -235,20 +238,24 @@ module Rubik
         return if ENV["RUBIK_TEST"] == "1" && checker.nil?
         return unless Rubik::Config.get(@config, "update_check.enabled", true)
 
+        notice_mutex = Mutex.new
         disposed = false
         instance = checker || Rubik::UpdateChecker.new
         thread = instance.check_async do |result|
-          next if disposed
+          notice_mutex.synchronize do
+            next if disposed
 
-          line = instance.notice_line(result)
-          NoticeRouter.print_safe_notice_line(@terminal_guard, @output, line) if line && !disposed
+            line = instance.notice_line(result)
+            NoticeRouter.print_safe_notice_line(@terminal_guard, @output, line) if line
+          end
         end
+        return nil unless thread
+
         ctx = @runtime_manager&.context
         if ctx.respond_to?(:on_dispose)
           ctx.on_dispose do
-            disposed = true
-            thread.kill if thread.alive?
-            thread.join(0.5)
+            notice_mutex.synchronize { disposed = true }
+            thread.join(0.5) if thread.respond_to?(:join) && thread != Thread.current
           end
         end
         thread
@@ -392,72 +399,23 @@ module Rubik
       # The router owns the queue/mutex/token concurrency state; these
       # delegators keep the historical Shell surface (and the bare-Lifecycle
       # test-double harnesses that include this module) unchanged.
-
-      # Async MCP boot progress notices (mcp-async-boot D8). See
-      # NoticeRouter#wire_mcp_boot_notices!.
-      def wire_mcp_boot_notices!(async:)
-        notice_router.wire_mcp_boot_notices!(async: async)
-      end
-
-      def print_mcp_boot_notice(state, payload)
-        notice_router.print_mcp_boot_notice(state, payload)
-      end
-
-      def wire_subagent_events!
-        notice_router.wire_subagent_events!
-      end
-
-      def handle_subagent_event(event_name, payload)
-        notice_router.handle_subagent_event(event_name, payload)
-      end
-
-      def handle_unit_event(payload)
-        notice_router.handle_unit_event(payload)
-      end
-
-      def handle_parent_message(payload)
-        notice_router.handle_parent_message(payload)
-      end
-
-      def route_subagent_notice(notice)
-        notice_router.route_subagent_notice(notice)
-      end
-
-      def request_reactive_wakeup!(notice)
-        notice_router.request_reactive_wakeup!(notice)
-      end
-
-      def reactive_wakeup_enabled?
-        notice_router.reactive_wakeup_enabled?
-      end
-
-      def pending_notice_queue
-        notice_router.pending_notice_queue
-      end
-
-      def pending_wake_notices?
-        notice_router.pending_wake_notices?
-      end
-
-      def drain_pending_wake_notices!
-        notice_router.drain_pending_wake_notices!
-      end
-
-      def clear_pending_wake_notices!
-        notice_router.clear_pending_wake_notices!
-      end
-
-      def inject_subagent_notice_into_conversation_history!(notice)
-        notice_router.inject_subagent_notice_into_conversation_history!(notice)
-      end
-
-      def flush_subagent_notices!
-        notice_router.flush_subagent_notices!
-      end
-
-      def deliver_stranded_loop_notices!(loop_instance, arm_wake: true)
-        notice_router.deliver_stranded_loop_notices!(loop_instance, arm_wake: arm_wake)
-      end
+      def_delegators :notice_router,
+                     :wire_mcp_boot_notices!,
+                     :print_mcp_boot_notice,
+                     :wire_subagent_events!,
+                     :handle_subagent_event,
+                     :handle_unit_event,
+                     :handle_parent_message,
+                     :route_subagent_notice,
+                     :request_reactive_wakeup!,
+                     :reactive_wakeup_enabled?,
+                     :pending_notice_queue,
+                     :pending_wake_notices?,
+                     :drain_pending_wake_notices!,
+                     :clear_pending_wake_notices!,
+                     :inject_subagent_notice_into_conversation_history!,
+                     :flush_subagent_notices!,
+                     :deliver_stranded_loop_notices!
 
       def reap_dead_kernel_units!
         init = @init || (@runtime_manager&.context&.get(:init) if @runtime_manager&.context.respond_to?(:get))

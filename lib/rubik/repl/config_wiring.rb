@@ -85,59 +85,33 @@ module Rubik
         def wire_workspace_change(shell, key, typed_val)
           case key
           when "workspace.additional_roots"
-            return unless typed_val.is_a?(Array)
-
-            exp_roots = typed_val.map { |r| File.expand_path(r.to_s, shell.buffer_manager&.root_dir || Dir.pwd) }
-            current_roots = shell.buffer_manager&.additional_roots || []
-            new_roots = exp_roots - current_roots
-            removed_roots = current_roots - exp_roots
-
-            new_roots.each do |r|
-              if shell.guard
-                begin
-                  shell.guard.verify_root_safety!(r)
-                rescue Rubik::Security::BlockedWriteError => e
-                  Rubik::Log.warn(:config, "[ConfigWiring] #{e.message}. Skipping additional root #{r}.")
-                  next
-                end
-              end
-              shell.buffer_manager&.add_root(r)
-            end
-            removed_roots.each { |r| shell.buffer_manager&.remove_root(r) }
-
-            if (new_roots.any? || removed_roots.any?) &&
-               Rubik::Config.get(shell.config, "workspace.auto_index_additional", true) && shell.context_index
+            changed = sync_guarded_paths(
+              shell, typed_val, shell.buffer_manager&.additional_roots || [],
+              label: "additional root",
+              on_add: ->(r) { shell.buffer_manager&.add_root(r) },
+              on_remove: ->(r) { shell.buffer_manager&.remove_root(r) }
+            )
+            if changed && Rubik::Config.get(shell.config, "workspace.auto_index_additional", true) && shell.context_index
               shell.context_index.additional_roots = shell.buffer_manager&.additional_roots
               shell.context_index.full_scan
               shell.warm_ast_graph(async: false) if shell.respond_to?(:warm_ast_graph)
             end
           when "workspace.allowed_external_dirs"
-            return unless typed_val.is_a?(Array)
+            sync_guarded_paths(
+              shell, typed_val, shell.buffer_manager&.allowed_external_dirs || [],
+              label: "allowed directory",
+              on_add: lambda do |d|
+                shell.buffer_manager.add_allowed_dir(d) if shell.buffer_manager.respond_to?(:add_allowed_dir)
+                shell.sandbox_runner&.add_allowed_dir(d)
+              end,
+              on_remove: lambda do |d|
+                next if shell.sandbox_runner&.scratch_dir && Rubik::Platform.path_equal?(shell.sandbox_runner.scratch_dir, d)
+                next if Rubik::Workspace::TempDirBoundary.seeded_dir?(d, config: shell.config, guard: shell.guard)
 
-            exp_dirs = typed_val.map { |d| File.expand_path(d.to_s, shell.buffer_manager&.root_dir || Dir.pwd) }
-            current_dirs = shell.buffer_manager&.allowed_external_dirs || []
-            new_dirs = exp_dirs - current_dirs
-            removed_dirs = current_dirs - exp_dirs
-
-            new_dirs.each do |d|
-              if shell.guard
-                begin
-                  shell.guard.verify_root_safety!(d)
-                rescue Rubik::Security::BlockedWriteError => e
-                  Rubik::Log.warn(:config, "[ConfigWiring] #{e.message}. Skipping allowed directory #{d}.")
-                  next
-                end
+                shell.buffer_manager.remove_allowed_dir(d) if shell.buffer_manager.respond_to?(:remove_allowed_dir)
+                shell.sandbox_runner&.remove_allowed_dir(d)
               end
-              shell.buffer_manager.add_allowed_dir(d) if shell.buffer_manager.respond_to?(:add_allowed_dir)
-              shell.sandbox_runner&.add_allowed_dir(d)
-            end
-            removed_dirs.each do |d|
-              next if shell.sandbox_runner&.scratch_dir && Rubik::Platform.path_equal?(shell.sandbox_runner.scratch_dir, d)
-              next if Rubik::Workspace::TempDirBoundary.seeded_dir?(d, config: shell.config, guard: shell.guard)
-
-              shell.buffer_manager.remove_allowed_dir(d) if shell.buffer_manager.respond_to?(:remove_allowed_dir)
-              shell.sandbox_runner&.remove_allowed_dir(d)
-            end
+            )
           when "workspace.allow_external_writes"
             shell.buffer_manager.allow_external_writes = typed_val if shell.buffer_manager.respond_to?(:allow_external_writes=)
           when "workspace.allow_temp_dir"
@@ -149,6 +123,29 @@ module Rubik
               guard: shell.guard
             )
           end
+        end
+
+        def sync_guarded_paths(shell, typed_val, current_paths, label:, on_add:, on_remove:)
+          return false unless typed_val.is_a?(Array)
+
+          base_dir = shell.buffer_manager&.root_dir || Dir.pwd
+          expanded = typed_val.map { |entry| File.expand_path(entry.to_s, base_dir) }
+          added = expanded - current_paths
+          removed = current_paths - expanded
+
+          added.each do |path|
+            if shell.guard
+              begin
+                shell.guard.verify_root_safety!(path)
+              rescue Rubik::Security::BlockedWriteError => e
+                Rubik::Log.warn(:config, "[ConfigWiring] #{e.message}. Skipping #{label} #{path}.")
+                next
+              end
+            end
+            on_add.call(path)
+          end
+          removed.each { |path| on_remove.call(path) }
+          added.any? || removed.any?
         end
 
         def wire_context_change(shell, key, _typed_val)

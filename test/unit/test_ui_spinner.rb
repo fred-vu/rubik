@@ -207,4 +207,22 @@ class TestUISpinner < Minitest::Test
       refute spinner.send(:reduced_motion?), "REDUCE_MOTION=#{value.inspect} must not opt in"
     end
   end
+
+  def test_stop_joins_tick_thread_cooperatively_without_thread_kill
+    io = FakeTTYIO.new
+    spinner = Rubik::UI::Spinner.new(io, Rubik::UI::Theme.new(enabled: false))
+
+    spinner.start(step: 1, max_steps: 5)
+    assert spinner.spinning?
+    thread = spinner.instance_variable_get(:@thread)
+    kill_called = false
+    thread.define_singleton_method(:kill) { kill_called = true }
+
+    spinner.stop(final: "done\n")
+
+    refute kill_called, "Spinner#stop must wake and join cooperatively rather than calling Thread#kill"
+    refute thread.alive?
+    refute spinner.spinning?
+    assert_includes io.string, "done\n"
+  end
 end

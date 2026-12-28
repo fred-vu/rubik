@@ -122,18 +122,7 @@ module Rubik
 
         private_class_method def self.handle_add_provider(clean_args, ctx, scope)
           p_name = Rubik::LLM::ProviderKey.normalize(clean_args[1])
-          arg2 = clean_args[2]
-          arg3 = clean_args[3]
-
-          p_type = "openai_compatible"
-          p_endpoint = nil
-
-          if arg2 && (arg2.start_with?("http://") || arg2.start_with?("https://"))
-            p_endpoint = arg2
-          elsif arg2 && arg3
-            p_type = Rubik::LLM::ProviderKey.normalize(arg2)
-            p_endpoint = arg3
-          end
+          p_type, p_endpoint = parse_add_provider_endpoint(clean_args[2], clean_args[3])
 
           if p_name.nil? || p_name.empty? || p_endpoint.nil? || p_endpoint.empty?
             ctx.out.puts "Usage: !provider add <name> [type] <endpoint_url> " \
@@ -141,15 +130,65 @@ module Rubik
             return
           end
           return unless valid_provider_name?(p_name, ctx)
-
-          unless p_endpoint.start_with?("http://") || p_endpoint.start_with?("https://")
-            ctx.out.puts "Error: Endpoint must be a valid HTTP/HTTPS URL (starting with http:// or https://). " \
-                         "Received: '#{p_endpoint}'\nUsage: !provider add <name> [type] <endpoint_url> " \
-                         "[--key=API_KEY | --key-env=ENV_VAR] [--model=NAME] [--context=LIMIT] [--project|--global]"
-            return
-          end
+          return unless valid_add_provider_endpoint?(p_endpoint, ctx)
           return unless valid_provider_type?(p_type, ctx)
 
+          flags = parse_add_provider_flags(clean_args, ctx)
+          return unless flags
+
+          normalized_endpoint = if ["openai_compatible", "openai"].include?(p_type)
+                                  Rubik::LLM::OpenAICompatibleProvider.normalize_endpoint(p_endpoint)
+                                else
+                                  p_endpoint
+                                end
+
+          p_spec = {
+            "type" => p_type,
+            "endpoint" => normalized_endpoint,
+            "api_key" => flags[:api_key],
+            "api_key_env" => flags[:key_env],
+            "models" => [
+              { "name" => flags[:model], "context_limit" => flags[:context_limit] }
+            ]
+          }.compact
+
+          res = ctx.config.set("providers.#{p_name}", p_spec, persist: scope)
+          ctx.refresh_llm_registry!
+          return if Base.report_persist_failure(ctx, res, scope)
+
+          ctx.out.puts "Successfully added provider '#{p_name}' (#{p_type} -> #{normalized_endpoint}) " \
+                       "with model '#{flags[:model]}' [#{Base.scope_label(scope)}]."
+          render_secret_stored_line(res, ctx) if flags[:api_key]
+        end
+
+        private_class_method def self.parse_add_provider_endpoint(arg2, arg3)
+          if arg2 && (arg2.start_with?("http://") || arg2.start_with?("https://"))
+            ["openai_compatible", arg2]
+          elsif arg2 && arg3
+            [Rubik::LLM::ProviderKey.normalize(arg2), arg3]
+          else
+            ["openai_compatible", nil]
+          end
+        end
+
+        private_class_method def self.valid_add_provider_endpoint?(endpoint, ctx)
+          unless endpoint.start_with?("http://") || endpoint.start_with?("https://")
+            ctx.out.puts "Error: Endpoint must be a valid HTTP/HTTPS URL (starting with http:// or https://). " \
+                         "Received: '#{endpoint}'\nUsage: !provider add <name> [type] <endpoint_url> " \
+                         "[--key=API_KEY | --key-env=ENV_VAR] [--model=NAME] [--context=LIMIT] [--project|--global]"
+            return false
+          end
+          # Issue #984: the endpoint persists verbatim too, and
+          # normalize_endpoint raises Encoding::CompatibilityError on
+          # invalid UTF-8 — refuse before either can happen.
+          if endpoint.is_a?(String) && !endpoint.valid_encoding?
+            ctx.out.puts "Error: endpoint values must be valid UTF-8."
+            return false
+          end
+          true
+        end
+
+        private_class_method def self.parse_add_provider_flags(clean_args, ctx)
           key_arg = clean_args.find { |a| a.start_with?("--key=") || a.start_with?("--api-key=") }
           key_env_arg = clean_args.find { |a| a.start_with?("--key-env=") }
           model_arg = clean_args.find { |a| a.start_with?("--model=") }
@@ -166,14 +205,7 @@ module Rubik
           # write reports failure. Valid values persist verbatim.
           if [api_key, key_env, m_name].compact.any? { |v| !v.valid_encoding? }
             ctx.out.puts "Error: --key/--api-key/--key-env/--model values must be valid UTF-8."
-            return
-          end
-          # Issue #984: the endpoint persists verbatim too, and
-          # normalize_endpoint raises Encoding::CompatibilityError on
-          # invalid UTF-8 — refuse before either can happen.
-          if p_endpoint.is_a?(String) && !p_endpoint.valid_encoding?
-            ctx.out.puts "Error: endpoint values must be valid UTF-8."
-            return
+            return nil
           end
           # Issue #984: --model= persists as the initial model name, so
           # route it through normalize_model_name like !model add —
@@ -182,43 +214,24 @@ module Rubik
           m_name = Rubik::LLM::Profiles.normalize_model_name(m_name)
           if m_name.nil?
             ctx.out.puts "Error: --model value must not be blank."
-            return
+            return nil
           end
 
-          c_limit = 32_768
-          if context_arg
-            # Issue #982: delete_prefix, not split — split raises
-            # ArgumentError on an invalid-UTF-8 suffix.
-            c_limit = Base.parse_context_limit(context_arg.delete_prefix("--context="))
-            if c_limit.nil?
-              ctx.out.puts "Error: --context must be a positive integer."
-              return
-            end
-          end
+          c_limit = parse_context_limit_flag(context_arg, ctx)
+          return nil unless c_limit
 
-          normalized_endpoint = if ["openai_compatible", "openai"].include?(p_type)
-                                  Rubik::LLM::OpenAICompatibleProvider.normalize_endpoint(p_endpoint)
-                                else
-                                  p_endpoint
-                                end
+          { api_key: api_key, key_env: key_env, model: m_name, context_limit: c_limit }
+        end
 
-          p_spec = {
-            "type" => p_type,
-            "endpoint" => normalized_endpoint,
-            "api_key" => api_key,
-            "api_key_env" => key_env,
-            "models" => [
-              { "name" => m_name, "context_limit" => c_limit }
-            ]
-          }.compact
+        private_class_method def self.parse_context_limit_flag(context_arg, ctx)
+          return 32_768 unless context_arg
 
-          res = ctx.config.set("providers.#{p_name}", p_spec, persist: scope)
-          ctx.refresh_llm_registry!
-          return if Base.report_persist_failure(ctx, res, scope)
+          # Issue #982: delete_prefix, not split (invalid-UTF-8 safe).
+          c_limit = Base.parse_context_limit(context_arg.delete_prefix("--context="))
+          return c_limit unless c_limit.nil?
 
-          ctx.out.puts "Successfully added provider '#{p_name}' (#{p_type} -> #{normalized_endpoint}) " \
-                       "with model '#{m_name}' [#{Base.scope_label(scope)}]."
-          render_secret_stored_line(res, ctx) if api_key
+          ctx.out.puts "Error: --context must be a positive integer."
+          nil
         end
 
         private_class_method def self.handle_add_provider_model(clean_args, ctx, scope)
@@ -313,6 +326,18 @@ module Rubik
             return
           end
 
+          return unless apply_provider_field!(p_spec, field, val, ctx)
+
+          res = ctx.config.set("providers.#{p_name}", p_spec, persist: scope)
+          ctx.refresh_llm_registry!
+          return if Base.report_persist_failure(ctx, res, scope)
+
+          shown_val = ["key", "api_key"].include?(field) ? Rubik::Redactor::MASK_STRING : val
+          ctx.out.puts "Updated provider '#{p_name}' field '#{field}' to '#{shown_val}' [#{Base.scope_label(scope)}]."
+          render_secret_stored_line(res, ctx) if ["key", "api_key", "key-env", "key_env", "api_key_env"].include?(field)
+        end
+
+        private_class_method def self.apply_provider_field!(p_spec, field, val, ctx)
           case field
           when "key", "api_key"
             p_spec["api_key"] = val
@@ -321,7 +346,7 @@ module Rubik
           when "endpoint", "url", "host"
             unless val.start_with?("http://") || val.start_with?("https://")
               ctx.out.puts "Error: Endpoint must be a valid HTTP/HTTPS URL (starting with http:// or https://). Received: '#{val}'"
-              return
+              return false
             end
             p_spec["endpoint"] = val
           when "type"
@@ -332,7 +357,7 @@ module Rubik
             # NBSP-padded spellings match the allowlist, invalid
             # counts as unsupported instead of raising.
             normalized_type = Rubik::LLM::ProviderKey.normalize(val)
-            return unless valid_provider_type?(normalized_type, ctx)
+            return false unless valid_provider_type?(normalized_type, ctx)
 
             p_spec["type"] = normalized_type
           else
@@ -347,18 +372,11 @@ module Rubik
             coerced = ctx.config.parse_scalar_value(val)
             unless free_form_value_acceptable?(coerced, expected)
               ctx.out.puts "Error: provider field '#{field}' expects #{free_form_type_label(expected)}, got '#{val}'."
-              return
+              return false
             end
             p_spec[field] = coerced
           end
-
-          res = ctx.config.set("providers.#{p_name}", p_spec, persist: scope)
-          ctx.refresh_llm_registry!
-          return if Base.report_persist_failure(ctx, res, scope)
-
-          shown_val = ["key", "api_key"].include?(field) ? Rubik::Redactor::MASK_STRING : val
-          ctx.out.puts "Updated provider '#{p_name}' field '#{field}' to '#{shown_val}' [#{Base.scope_label(scope)}]."
-          render_secret_stored_line(res, ctx) if ["key", "api_key", "key-env", "key_env", "api_key_env"].include?(field)
+          true
         end
 
         # One honest line about where the credential went: the config file

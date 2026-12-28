@@ -24,6 +24,8 @@ module Rubik
         @config = config
         @thread = nil
         @mutex = Mutex.new
+        @cv = ConditionVariable.new
+        @stopped = false
         @spinner = nil
         @started_at = nil
         @last_elapsed_shown = -1
@@ -34,7 +36,7 @@ module Rubik
       end
 
       def spinning?
-        @thread&.alive? == true
+        @mutex.synchronize { !@stopped && @thread&.alive? == true }
       end
 
       # Starts spinning with the next verb from the theme's rotation.
@@ -53,10 +55,12 @@ module Rubik
           return
         end
 
-        @started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        @last_elapsed_shown = -1
-
         @mutex.synchronize do
+          return if !@stopped && @thread&.alive?
+
+          @stopped = false
+          @started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          @last_elapsed_shown = -1
           # The message template carries :spinner and :msg tokens so #update
           # actually substitutes the verb/step/elapsed text; `clear: true`
           # makes tty-spinner erase its own line on stop (no stray frame).
@@ -64,27 +68,28 @@ module Rubik
                                                        hide_cursor: true, clear: true)
           @spinner.update(msg: fitted_message("#{@theme.paint(verb, :accent)}#{step_part}"))
           @spinner.spin
-        end
 
-        @thread = Thread.new do
-          loop do
-            sleep TICK_SECONDS
-            break unless spinning?
+          @thread = Thread.new do
+            loop do
+              done = @mutex.synchronize do
+                @cv.wait(@mutex, TICK_SECONDS) unless @stopped
+                next true if @stopped || @spinner.nil? || @spinner.done?
 
-            elapsed = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - @started_at)
-            @mutex.synchronize do
-              next unless @spinner && !@spinner.done?
-
-              if elapsed - @last_elapsed_shown >= ELAPSED_STEP
-                @last_elapsed_shown = elapsed
-                @spinner.update(msg: fitted_message(current_message(verb, step_part, elapsed)))
+                elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - @started_at
+                if elapsed - @last_elapsed_shown >= ELAPSED_STEP
+                  @last_elapsed_shown = elapsed
+                  @spinner.update(msg: fitted_message(current_message(verb, step_part, elapsed)))
+                end
+                @spinner.spin
+                false
+              rescue StandardError => e
+                # A dead tick thread must not take the REPL down, but the
+                # failure is never silent (AGENTS.md §5): report, then exit.
+                Rubik::Log.warn(:ui, "spinner tick failed: #{e.class}: #{e.message}")
+                @stopped = true
+                true
               end
-              @spinner.spin
-            rescue StandardError => e
-              # A dead tick thread must not take the REPL down, but the
-              # failure is never silent (AGENTS.md §5): report, then exit.
-              Rubik::Log.warn(:ui, "spinner tick failed: #{e.class}: #{e.message}")
-              Thread.exit
+              break if done
             end
           end
         end
@@ -93,10 +98,14 @@ module Rubik
       # Stops the spinner and clears its line so the caller can print freely.
       # `final:` optionally leaves a completion note on the cleared line.
       def stop(final: nil)
-        thread = @thread
-        @thread = nil
-        thread&.kill
-        thread&.join(0.3)
+        thread = @mutex.synchronize do
+          @stopped = true
+          @cv.broadcast
+          current = @thread
+          @thread = nil
+          current
+        end
+        thread&.join(0.5) if thread && thread != Thread.current
 
         @mutex.synchronize do
           if @spinner

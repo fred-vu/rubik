@@ -73,7 +73,7 @@ class TestAstWarmup < Minitest::Test
   end
 
   def test_perform_warm_ast_graph_error_is_safely_rescued
-    def @host.perform_warm_ast_graph
+    def @host.perform_warm_ast_graph(**)
       raise "simulated indexing error"
     end
 
@@ -82,5 +82,33 @@ class TestAstWarmup < Minitest::Test
 
     thr.join(1)
     refute thr.alive?, "Thread must exit cleanly even if perform_warm_ast_graph raises"
+  end
+
+  def test_timed_out_warmup_preserves_per_run_cancellation_and_blocks_concurrent_spawn
+    started = Queue.new
+    release = Queue.new
+    observed_tokens = []
+    run_count = 0
+
+    @host.define_singleton_method(:perform_warm_ast_graph) do |stop_token: nil|
+      run_count += 1
+      started << true
+      release.pop
+      observed_tokens << stop_token[:requested]
+    end
+    @host.define_singleton_method(:join_indexer_safely) do |_timeout = nil, thread: nil|
+      thread&.alive? ? :timeout : :ok
+    end
+
+    first_thr = @host.warm_ast_graph(async: true)
+    started.pop
+
+    second_thr = @host.warm_ast_graph(async: true)
+    assert_same first_thr, second_thr, "must not spawn a concurrent warmup thread while previous is alive"
+    assert_equal 1, run_count
+
+    release << true
+    first_thr.join(1)
+    assert_equal [true], observed_tokens, "previous run's cancellation token must remain requested"
   end
 end

@@ -315,7 +315,7 @@ module Rubik
       end
 
       def committer
-        Committer.new(
+        @committer ||= Committer.new(
           config: @config,
           ui: @ui,
           io: @io,
