@@ -67,6 +67,37 @@ class TestLLMAndAdapterHardening < Minitest::Test
 
     assert_empty Rubik::LLM::ConnectionPool.instance_variable_get(:@pool)
     assert_empty Rubik::LLM::ConnectionPool.instance_variable_get(:@pool_locks)
+    assert_empty Rubik::LLM::ConnectionPool.instance_variable_get(:@pool_lock_refs)
+  end
+
+  def test_connection_pool_preserves_lock_while_other_reference_is_active
+    uri = URI("https://contended.example.test/v1")
+    key = [uri.host, uri.port, true]
+    held_lock = Rubik::LLM::ConnectionPool.send(:acquire_lock, key)
+    begin
+      fake_http = Object.new
+      started = false
+      fake_http.define_singleton_method(:started?) { started }
+      fake_http.define_singleton_method(:start) { started = true }
+      fake_http.define_singleton_method(:finish) { started = false }
+      fake_http.define_singleton_method(:keep_alive_timeout=) { |_| nil }
+
+      Rubik::LLM::ConnectionPool.stub(:default_http, ->(_u, **_kw) { fake_http }) do
+        assert_raises(Net::ReadTimeout) do
+          Rubik::LLM::ConnectionPool.with_connection(uri, timeout: 5, open_timeout: 5) do |_|
+            raise Net::ReadTimeout, "read timeout"
+          end
+        end
+      end
+
+      assert_same held_lock, Rubik::LLM::ConnectionPool.instance_variable_get(:@pool_locks)[key],
+                  "lock must not be pruned while another caller still holds a reference"
+    ensure
+      Rubik::LLM::ConnectionPool.send(:release_lock, key, held_lock)
+    end
+
+    assert_empty Rubik::LLM::ConnectionPool.instance_variable_get(:@pool_locks)
+    assert_empty Rubik::LLM::ConnectionPool.instance_variable_get(:@pool_lock_refs)
   end
 
   def test_lifecycle_wire_runtime_context_disposes_connection_pool
