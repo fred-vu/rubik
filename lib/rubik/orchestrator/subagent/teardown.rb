@@ -86,14 +86,12 @@ module Rubik
         end
 
         def cleanup
-          already_disposed = @monitor.synchronize do
+          @monitor.synchronize do
             return if disposed?
 
             @budget_cond.broadcast
             @error_cond.broadcast
-            false
           end
-          return if already_disposed
 
           cleanup_context
           @monitor.synchronize do
@@ -104,11 +102,21 @@ module Rubik
         # Idempotent under monitor: check-and-set of @context_cleaned_up
         # (ensure block vs kill cleanup race), running context disposal outside
         # the monitor to avoid AB-BA lock-order deadlocks with disposal inverses.
+        # Concurrent callers wait (unlocked via condvar) for an in-flight
+        # dispose on another thread so cleanup never transitions to :disposed
+        # while inverses are still unwinding.
         def cleanup_context
           should_dispose = @monitor.synchronize do
-            return if @context_cleaned_up
+            if @context_cleaned_up
+              if @context_disposing_thread && @context_disposing_thread != Thread.current
+                @dispose_cond ||= @monitor.new_cond
+                @dispose_cond.wait while @context_disposing_thread
+              end
+              return
+            end
 
             @context_cleaned_up = true
+            @context_disposing_thread = Thread.current
             true
           end
           return unless should_dispose
@@ -117,6 +125,11 @@ module Rubik
             @context&.dispose unless @context&.disposed?
           rescue StandardError => e
             @monitor.synchronize { @last_error ||= "#{e.class}: #{e.message}" }
+          ensure
+            @monitor.synchronize do
+              @context_disposing_thread = nil
+              @dispose_cond&.broadcast
+            end
           end
         end
       end

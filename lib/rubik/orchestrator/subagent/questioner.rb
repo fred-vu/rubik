@@ -109,18 +109,21 @@ module Rubik
         end
 
         def await_question_answer(question_id, deadline, unclaimed)
-          @monitor.synchronize { @answer_cond ||= @monitor.new_cond }
-          answer = nil
-          until answer
-            @monitor.synchronize do
+          @monitor.synchronize do
+            @answer_cond ||= @monitor.new_cond
+            loop do
               answer = pop_matching_answer(question_id, unclaimed)
+              return answer if answer
+              return nil unless awaiting_human? || executing?
+
+              remaining = deadline - monotonic_now
+              return nil unless remaining.positive?
+
               # Sleep on the cond var INSIDE the monitor (wait atomically
               # releases it), bounded by the monotonic deadline.
-              @answer_cond.wait([deadline - monotonic_now, 0].max) unless answer
+              @answer_cond.wait(remaining)
             end
-            break if monotonic_now >= deadline || !(awaiting_human? || executing?)
           end
-          answer
         end
 
         def pop_matching_answer(question_id, unclaimed)

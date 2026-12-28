@@ -217,9 +217,8 @@ module Rubik
       end
 
       def resolve_deps_config
-        return @deps.config if @deps.respond_to?(:config)
-
-        @deps.respond_to?(:shell) ? @deps.shell&.config : nil
+        cfg = @deps.config if @deps.respond_to?(:config)
+        cfg.nil? && @deps.respond_to?(:shell) ? @deps.shell&.config : cfg
       end
 
       # The central store is a coeffect on the runtime context; nil when no

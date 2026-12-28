@@ -245,4 +245,46 @@ class TestSubagentTeardownAndDurability < Minitest::Test
     assert monitor_free_during_dispose, "@context.dispose must execute outside @monitor to prevent AB-BA deadlocks"
     assert_predicate inst, :disposed?
   end
+
+  def test_concurrent_cleanup_waits_for_in_flight_context_dispose_before_disposed
+    ctx = Rubik::Runtime::Context.new
+    inst = Rubik::Orchestrator::Subagent::Instance.new(
+      id: "subagent-concurrent-cleanup", parent_id: "agent-0", role: "worker", type_name: "research",
+      prompt: "task", system_prompt: "sys", context: ctx,
+      tool_registry: Rubik::Tools::Registry.new, provider: nil, root_dir: @ws_root
+    )
+    entered = Queue.new
+    release = Queue.new
+    disposed_finished = false
+    ctx.on_dispose do
+      entered << true
+      release.pop
+      disposed_finished = true
+    end
+
+    first = Thread.new { inst.cleanup }
+    entered.pop
+
+    second_saw_finished = nil
+    second = Thread.new do
+      inst.cleanup
+      second_saw_finished = disposed_finished
+    end
+
+    # Give the second thread time to enter cleanup_context and block on @dispose_cond.
+    sleep 0.05
+    refute_predicate inst, :disposed?, "instance must not transition to :disposed while @context.dispose is still running"
+    assert second.alive?, "concurrent cleanup must wait for in-flight context disposal to complete"
+
+    release << true
+    first.join(2)
+    second.join(2)
+
+    assert second_saw_finished, "second cleanup must only observe completion after @context.dispose finishes"
+    assert_predicate inst, :disposed?
+  ensure
+    release&.push(true)
+    first&.join(1)
+    second&.join(1)
+  end
 end
