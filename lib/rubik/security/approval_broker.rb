@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative "../coeffects"
 require_relative "../config_reader"
 
 module Rubik
@@ -311,15 +312,63 @@ module Rubik
         )
       end
 
+      # Resolves the embedder-supplied UI_APPROVAL coeffect callable from a
+      # shell-like object (issue #1255): the real Shell and CommandContext
+      # expose it via runtime_manager.context; a minimal embedder facade may
+      # expose #context directly or be a runtime context itself. Duck-typed
+      # on purpose — security/ must not require repl/ or runtime/ (component
+      # DAG) — and the shell argument is overloaded (sandbox drivers pass
+      # dialect strings like "bash"), which simply resolves to nil here.
+      # Fail-closed: any resolution error means no callback.
+      def self.ui_approval_callback(shell)
+        return nil if shell.nil?
+
+        ctx = nil
+        if shell.respond_to?(:runtime_manager)
+          manager = shell.runtime_manager
+          ctx = manager.context if manager.respond_to?(:context)
+        end
+        ctx ||= shell.context if shell.respond_to?(:context)
+        ctx ||= shell if shell.respond_to?(:get)
+        return nil unless ctx
+
+        callback = Rubik::Coeffects.get(ctx, Rubik::Coeffects::UI_APPROVAL)
+        callback.respond_to?(:call) ? callback : nil
+      rescue StandardError
+        nil
+      end
+
+      # Maps a UI_APPROVAL return value onto the broker's answer vocabulary
+      # ("y"/"yes" approve, anything else denies): booleans normalize like
+      # Confirmations (true -> "y"), nil/blank -> fail-closed "n".
+      def self.normalize_ui_approval_answer(answer)
+        return "n" if answer.nil?
+        return (answer ? "y" : "n") if [true, false].include?(answer)
+
+        normalized = answer.to_s.strip.downcase
+        normalized.empty? ? "n" : normalized
+      end
+
       # The sanctioned interactive prompt callable (invariant c): wraps the
       # Rubik::UI::Approvals keypress seam, hard fail-closed to "n" when the
       # UI is unavailable. There is deliberately NO auto-select branch.
+      # Issue #1255: when the shell's runtime context provides a UI_APPROVAL
+      # coeffect (non-TTY embedder hosts), the question routes there first —
+      # the same coeffect Confirmations#ask_yes_no honors — and only falls
+      # back to the TTY keypress seam when no callable resolves.
       def self.keypress_prompt(shell)
         theme = (shell.respond_to?(:ui_theme) && shell.ui_theme) ||
                 (shell.respond_to?(:theme) && shell.theme) ||
                 (defined?(Rubik::UI::Theme) ? Rubik::UI::Theme.new : nil)
         lambda do |question|
-          if defined?(Rubik::UI::Approvals)
+          callback = ui_approval_callback(shell)
+          if callback
+            begin
+              normalize_ui_approval_answer(callback.call(question, default: "n"))
+            rescue Interrupt, StandardError
+              "n"
+            end
+          elsif defined?(Rubik::UI::Approvals)
             Rubik::UI::Approvals.keypress_yes_no(shell, question, theme: theme, default: "n")
           else
             "n"

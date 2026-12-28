@@ -50,7 +50,9 @@ module Rubik
             )
             verdict = broker.resolve(
               k,
-              interactive: Rubik::Security::ApprovalBroker.session_interactive?(ctx.input, ctx.output),
+              # Issue #1255: a UI_APPROVAL coeffect makes a non-TTY host interactive-capable.
+              interactive: Rubik::Security::ApprovalBroker.session_interactive?(ctx.input, ctx.output) ||
+                           !Rubik::Security::ApprovalBroker.ui_approval_callback(ctx).nil?,
               question: "Allow agent write to operator-only config key '#{k}'?",
               prompt: Rubik::Security::ApprovalBroker.keypress_prompt(ctx)
             )
