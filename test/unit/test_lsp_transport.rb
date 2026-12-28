@@ -407,4 +407,45 @@ class TestLSPTransport < Minitest::Test
     refute tracked.first.alive?, "reset_pull_state! must kill and join live pull threads"
     assert_empty diagnostics.instance_variable_get(:@pull_threads)
   end
+
+  def test_diagnostics_stale_pull_spawn_killed_when_reset_interleaves
+    doc_mutex = Mutex.new
+    store = Rubik::LSP::DocumentStore.new(Mutex.new, ConditionVariable.new)
+    spawned_thread = nil
+    reset_called = false
+
+    blocking_transport = Object.new
+    blocking_transport.define_singleton_method(:send_request) do |_method, _params, timeout: 5|
+      sleep(timeout)
+      nil
+    end
+
+    diagnostics = Rubik::LSP::Diagnostics.new(
+      document_store: store,
+      document_mutex: doc_mutex,
+      transport: blocking_transport,
+      alive: -> { true },
+      normalize_path: ->(p) { p },
+      document_uri: ->(p) { "file://#{p}" }
+    )
+
+    # Simulate reset_pull_state! interleaving between Thread.new and the
+    # post-spawn @pull_threads registration.
+    orig_thread_new = Thread.method(:new)
+    Thread.stub(:new, lambda { |&blk|
+      thr = orig_thread_new.call(&blk)
+      spawned_thread = thr
+      unless reset_called
+        reset_called = true
+        diagnostics.reset_pull_state!
+      end
+      thr
+    }) do
+      assert diagnostics.send_pull_diagnostics_unlocked("/tmp/race.rb", 1)
+    end
+
+    refute_nil spawned_thread
+    refute spawned_thread.alive?, "pull thread spawned across a generation reset must be killed rather than orphaned"
+    assert_empty diagnostics.instance_variable_get(:@pull_threads)
+  end
 end

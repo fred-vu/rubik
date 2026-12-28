@@ -374,4 +374,26 @@ class TestSynthesisSecurity < Minitest::Test
       refute @registered_commands.key?("exit_no_preflight_cmd")
     end
   end
+
+  def test_two_arity_tool_without_context_does_not_double_execute_in_process
+    registry = Rubik::Tools::Registry.new
+    tool = Rubik::Tools::SynthesizeToolTool.new(registry, @overlay_storage, nil, runtime_manager: nil, runtime_context: nil)
+    in_process_calls = 0
+
+    Rubik::Tools::PreflightRunner.stub(:verify_in_process, lambda { |**_kwargs, &blk|
+      in_process_calls += 1
+      blk.call
+      nil
+    }) do
+      res = tool.execute(
+        "name" => "ctx_free_two_arity",
+        "description" => "Two-arity tool without live context",
+        "code" => "->(args, ctx) { ctx.get('x', args['v']) }",
+        "test_args" => { "v" => 42 }
+      )
+      assert_includes res, "Successfully synthesized"
+    end
+
+    assert_equal 0, in_process_calls, "2-arity tool with nil context already ran in subprocess and must not re-run in-process"
+  end
 end

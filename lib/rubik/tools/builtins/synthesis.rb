@@ -294,7 +294,9 @@ module Rubik
         tool_instance = build_tool_instance(evaluated, name, description, scope, risk, schema)
         return tool_instance if tool_instance.is_a?(ToolOutput)
 
-        needs_in_process = preflight == :spawn_failed || Rubik::Runtime::SynthesizedToolContext.accepts_context?(evaluated) || evaluated.is_a?(Class)
+        needs_in_process = preflight == :spawn_failed ||
+                           (!ctx_for_preflight.nil? && Rubik::Runtime::SynthesizedToolContext.accepts_context?(evaluated)) ||
+                           evaluated.is_a?(Class)
         if test_args && needs_in_process
           failure = run_tool_in_process_preflight(evaluated, tool_instance, test_args, ctx_for_preflight, timeout)
           return ToolOutput.error("Pre-flight verification failed for tool '#{name}': #{failure}") if failure

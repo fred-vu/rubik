@@ -61,12 +61,7 @@ module Rubik
         threads.each do |thr|
           next if thr.equal?(current)
 
-          begin
-            thr.kill
-            thr.join(PULL_THREAD_JOIN_TIMEOUT)
-          rescue StandardError
-            nil
-          end
+          terminate_pull_thread(thr)
         end
       end
 
@@ -195,7 +190,17 @@ module Rubik
             @pull_threads.delete(Thread.current)
           end
         end
-        @pull_mutex.synchronize { @pull_threads.add(thr) unless finished }
+        stale_thread = @pull_mutex.synchronize do
+          if finished
+            false
+          elsif generation != @pull_generation
+            true
+          else
+            @pull_threads.add(thr)
+            false
+          end
+        end
+        terminate_pull_thread(thr) if stale_thread
         true
       end
 
@@ -276,6 +281,13 @@ module Rubik
       end
 
       private
+
+      def terminate_pull_thread(thr)
+        thr.kill
+        thr.join(PULL_THREAD_JOIN_TIMEOUT)
+      rescue StandardError
+        nil
+      end
 
       # diagnosticProvider may be a boolean or an options object.
       def pull_diagnostics_advertised?(capabilities)
