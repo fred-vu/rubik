@@ -485,6 +485,188 @@ class TestCommandClassifierMatcher < Minitest::Test
     assert_equal :high, computed[:risk]
     assert_equal "-i", computed[:overriding_option]
   end
+
+  # ── issue #1284: delegates_to on --opt=value long options ──────────────────
+
+  def test_long_equals_delegates_to_terminated_argv_delegates_value
+    {
+      "fd --exec=sh Gemfile" => [:dangerous, :high, ["sh"], "--exec"],
+      "fd --exec-batch=sh Gemfile" => [:dangerous, :high, ["sh"], "--exec-batch"],
+      "fd --exec=rm foo" => [:local_effects, :medium, ["rm"], "--exec"],
+      "fd --exec=rm -rf / ;" => [:local_effects, :medium, ["rm"], "--exec"],
+      "fd --exec=echo Gemfile" => [:readonly, :low, ["echo"], "--exec"],
+      "fd --exec-batch=echo Gemfile" => [:readonly, :low, ["echo"], "--exec-batch"],
+      "fd --exec= Gemfile" => [:unknown, :high, [""], "--exec"]
+    }.each do |cmd, (expected_class, expected_risk, expected_inner, expected_src)|
+      res = match(cmd)
+
+      assert_equal expected_class, res.classification, "wrong classification for #{cmd}"
+      assert_equal expected_risk, res.risk, "wrong risk for #{cmd}"
+      assert_equal 1, res.inner_commands.size, "expected delegated inner for #{cmd}"
+      assert_equal expected_inner, res.inner_commands[0].command, "wrong inner command for #{cmd}"
+      assert_equal expected_src, res.inner_commands[0].delegation_source, "wrong delegation_source for #{cmd}"
+    end
+
+    engine = Rubik::Security::Classifier::Engine.new
+    ["fd --exec=sh Gemfile", "fd --exec-batch=sh Gemfile", "fd --exec=rm -rf / ;"].each do |cmd|
+      res = engine.classify(cmd)
+
+      assert_equal :dangerous, res.classification, "wrong engine classification for #{cmd}"
+      assert_equal :high, res.risk, "wrong engine risk for #{cmd}"
+    end
+
+    chained = engine.classify("fd --exec=echo -x rm -rf / ;")
+
+    assert_equal :dangerous, chained.classification
+    assert_equal :high, chained.risk
+    assert_equal [["echo"], ["rm"]], chained.commands[0].inner_commands.map(&:command)
+
+    double_long = engine.classify("fd --exec=echo --exec-batch=sh Gemfile")
+
+    assert_equal :dangerous, double_long.classification
+    assert_equal :high, double_long.risk
+    assert_equal [["echo"], ["sh"]], double_long.commands[0].inner_commands.map(&:command)
+  end
+
+  def test_long_equals_delegates_to_non_terminated_mode_fails_closed
+    {
+      nil => :unknown,
+      :dangerous => :dangerous
+    }.each do |min_class, expected_floor|
+      del_cfg = Rubik::Security::Classifier::DelegationConfig.new(
+        mode: Rubik::Security::Classifier::DelegationMode::FLAG_VALUE_IS_EXPRESSION,
+        min_classification: min_class
+      )
+      opt_defs = {
+        "--run" => Rubik::Security::Classifier::OptionDef.new(delegates_to: del_cfg),
+        "--safe" => Rubik::Security::Classifier::OptionDef.new(overrides: :readonly)
+      }
+      cmd_def = Rubik::Security::Classifier::CommandDef.new(
+        command: "custom", classification: :readonly, risk: :low, options: opt_defs
+      )
+      analysis = Matcher::Options.classify_options(["--run=echo", "--safe"], cmd_def)
+
+      assert_equal [["--run", expected_floor]], analysis.floor_overrides
+      assert_equal [["--run", :high]], analysis.floor_risk_overrides
+      computed = Matcher.compute_classification_and_risk(
+        cmd_def, cmd_def, analysis.overrides, analysis.risk_overrides,
+        analysis.unknown, [], analysis.positional, "custom",
+        floor_overrides: analysis.floor_overrides, floor_risk_overrides: analysis.floor_risk_overrides
+      )
+
+      assert_equal expected_floor, computed[:classification]
+      assert_equal :high, computed[:risk]
+      assert_equal "--run", computed[:overriding_option]
+    end
+  end
+
+  def test_long_equals_delegates_to_does_not_downgrade_dangerous_override
+    del_cfg = Rubik::Security::Classifier::DelegationConfig.new(
+      mode: Rubik::Security::Classifier::DelegationMode::REST_ARE_ARGV
+    )
+    opt_defs = {
+      "--run" => Rubik::Security::Classifier::OptionDef.new(overrides: :dangerous, risk: :high, delegates_to: del_cfg)
+    }
+    cmd_def = Rubik::Security::Classifier::CommandDef.new(
+      command: "custom", classification: :readonly, risk: :low, options: opt_defs
+    )
+    analysis = Matcher::Options.classify_options(["--run=echo"], cmd_def)
+
+    assert_equal [["--run", :unknown]], analysis.floor_overrides
+    assert_equal [["--run", :high]], analysis.floor_risk_overrides
+    computed = Matcher.compute_classification_and_risk(
+      cmd_def, cmd_def, analysis.overrides, analysis.risk_overrides,
+      analysis.unknown, [], analysis.positional, "custom",
+      floor_overrides: analysis.floor_overrides, floor_risk_overrides: analysis.floor_risk_overrides
+    )
+
+    assert_equal :dangerous, computed[:classification]
+    assert_equal :high, computed[:risk]
+    assert_equal "--run", computed[:overriding_option]
+  end
+
+  def test_delegation_floor_overrides_survive_command_level_delegation
+    del_cmd = Rubik::Security::Classifier::DelegationConfig.new(
+      mode: Rubik::Security::Classifier::DelegationMode::REST_ARE_ARGV
+    )
+    del_opt = Rubik::Security::Classifier::DelegationConfig.new(
+      mode: Rubik::Security::Classifier::DelegationMode::FLAG_VALUE_IS_EXPRESSION
+    )
+    cmd_def = Rubik::Security::Classifier::CommandDef.new(
+      command: "wrap", classification: :readonly, risk: :low,
+      delegates_to: del_cmd,
+      options: {
+        "--run" => Rubik::Security::Classifier::OptionDef.new(delegates_to: del_opt),
+        "-n" => Rubik::Security::Classifier::OptionDef.new(overrides: :dangerous, risk: :high)
+      },
+      strict: false
+    )
+    db = @db
+    fake_db = Object.new
+    fake_db.define_singleton_method(:get) { |name, shell: nil| name == "wrap" ? cmd_def : db.get(name, shell: shell) }
+    fake_db.define_singleton_method(:resolve_alias) { |d| db.resolve_alias(d) }
+
+    [
+      [["wrap", "--run=echo", "echo", "hi"], :unknown, :high, "--run"],
+      [["wrap", "-nz", "echo", "hi"], :dangerous, :high, "-n"]
+    ].each do |argv, expected_class, expected_risk, expected_opt|
+      cmd = argv.join(" ")
+      inv = Rubik::Security::Classifier::CommandInvocation.new(
+        argv: argv, redirects: [], position_in_pipeline: 0, pipeline_length: 1,
+        context: "toplevel", operator_before: nil, is_background: false
+      )
+      res = Matcher.match_command(inv, fake_db)
+
+      assert_equal expected_class, res.classification, "wrong classification for #{cmd}"
+      assert_equal expected_risk, res.risk, "wrong risk for #{cmd}"
+      assert_equal expected_opt, res.overriding_option, "wrong overriding_option for #{cmd}"
+    end
+  end
+
+  # ── issue #1285: {} placeholder as argv[0] in terminated_argv delegation ───
+
+  def test_placeholder_as_argv0_in_terminated_argv_fails_closed
+    {
+      "fd -x {} ;" => ["-x", ["{}"]],
+      "fd -X {} ;" => ["-X", ["{}"]],
+      "fd -x{} Gemfile" => ["-x", ["{}"]],
+      "fd -Hx{} Gemfile" => ["-x", ["{}"]],
+      "fd --exec={} Gemfile" => ["--exec", ["{}"]],
+      "find . -exec {} ;" => ["-exec", ["{}"]],
+      "find . -execdir {} ;" => ["-execdir", ["{}"]],
+      "find . -ok {} ;" => ["-ok", ["{}"]],
+      "find . -okdir {} ;" => ["-okdir", ["{}"]],
+      "fd -x {} echo ;" => ["-x", ["{}", "echo"]],
+      "find . -exec {} echo ;" => ["-exec", ["{}", "echo"]],
+      "find . -exec {} +" => ["-exec", ["{}", "+"]]
+    }.each do |cmd, (expected_src, expected_argv)|
+      res = match(cmd)
+
+      assert_equal :unknown, res.classification, "wrong classification for #{cmd}"
+      assert_equal :high, res.risk, "wrong risk for #{cmd}"
+      assert_equal 1, res.inner_commands.size, "expected delegated inner for #{cmd}"
+      assert_equal ["{}"], res.inner_commands[0].command, "wrong inner command for #{cmd}"
+      assert_equal expected_argv, res.inner_commands[0].argv, "wrong inner argv for #{cmd}"
+      assert_equal expected_src, res.inner_commands[0].delegation_source, "wrong delegation_source for #{cmd}"
+    end
+
+    engine = Rubik::Security::Classifier::Engine.new
+    ["fd -x {} ;", "fd -x{} Gemfile", "fd --exec={} Gemfile", "find . -exec {} ;", "fd -x {} echo ;"].each do |cmd|
+      res = engine.classify(cmd)
+
+      assert_equal :unknown, res.classification, "wrong engine classification for #{cmd}"
+      assert_equal :high, res.risk, "wrong engine risk for #{cmd}"
+    end
+
+    # Non-command placeholder arguments remain stripped.
+    ["fd -x echo {} ;", "find . -exec echo {} ;"].each do |cmd|
+      res = match(cmd)
+
+      assert_equal :readonly, res.classification, "wrong classification for #{cmd}"
+      assert_equal :low, res.risk, "wrong risk for #{cmd}"
+      assert_equal ["echo"], res.inner_commands[0].argv, "expected placeholder stripped for #{cmd}"
+    end
+  end
 end
 
 # ── Issue #55 field report: guard-policy parity ──────────────────────────
