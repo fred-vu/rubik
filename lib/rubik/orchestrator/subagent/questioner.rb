@@ -32,78 +32,23 @@ module Rubik
           # question-waiting subagent and must not pose as its answer.
           drain_inbox_into_history
           question_id = "q-#{SecureRandom.hex(4)}"
-          reason = Array(options).empty? ? question_text.to_s : "#{question_text} (options: #{Array(options).join(' / ')})"
-          payload = { id: @id, role: @role, state: :waiting_input, question_id: question_id,
-                      reason: reason, timeout: question_timeout(timeout) }
-          @monitor.synchronize do
-            return :unavailable unless executing?
+          payload = build_question_payload(question_id, question_text, options: options, timeout: timeout)
+          return :unavailable unless enter_waiting_input!(question_id)
 
-            transition!(:waiting_input)
-            # Open the pairing slot (issue #595-4 follow-up): only a reply
-            # that echoes THIS id poses as the answer, so a steering message
-            # pushed mid-window can never be consumed as the answer.
-            @pending_question_id = question_id
-            @unit&.sync_state!
-          end
           answer = nil
+          unclaimed = []
+          deadline = nil
           begin
             # Emit OUTSIDE the monitor (budget-pause discipline): synchronous
             # bus dispatch finishes before the wait starts, so the answer can
             # never land before we begin waiting for it.
             Notices.emit(@event_bus, Notices::QUESTION_EVENT, payload)
-            deadline = Time.now + payload[:timeout]
-            @monitor.synchronize { @answer_cond ||= @monitor.new_cond }
-            unclaimed = []
-            until answer
-              @monitor.synchronize do
-                # Only messages whose in_reply_to matches the pending
-                # question id pose as the answer (issue #595-4 follow-up):
-                # the push-time answer tag now requires the pairing, so a
-                # steering message arriving DURING the :waiting_input window
-                # — pushed without a matching in_reply_to — is stashed and
-                # re-queued below so the next step-top drain delivers it as
-                # a normal message row instead.
-                until answer || @inbox.empty?
-                  begin
-                    msg = @inbox.pop(true)
-                  rescue ThreadError
-                    break
-                  end
-                  if msg&.answer && msg.in_reply_to == question_id
-                    answer = msg.text
-                  else
-                    unclaimed << msg
-                  end
-                end
-                # Sleep on the cond var INSIDE the monitor (wait atomically
-                # releases it), bounded by the deadline. The emitter's
-                # broadcast outside the critical section cannot be lost:
-                # a push can only interleave while we are in wait.
-                @answer_cond.wait([deadline - Time.now, 0].max) unless answer
-              end
-              break if Time.now >= deadline || !(awaiting_human? || executing?)
-            end
+            deadline = monotonic_now + payload[:timeout]
+            answer = await_question_answer(question_id, deadline, unclaimed)
           ensure
-            # Re-queue unclaimed messages in arrival order so
-            # drain_inbox_into_history (next step top) delivers them — the
-            # worker is still the only drainer here (it is this thread,
-            # blocked inside the tool). A failed re-queue must be observable,
-            # never silently swallowed (AGENTS.md §5).
-            begin
-              unclaimed&.each { |msg| @inbox.push(msg) }
-            rescue StandardError => e
-              Rubik::Log.warn(:subagent, "[Questioner] re-queue of #{unclaimed.to_a.size} unclaimed " \
-                                         "inbox message(s) failed: #{e.class}: #{e.message}")
-            end
-            # Close the pairing slot BEFORE the guarded restore: after this
-            # point no push can claim the (now dead) question id.
-            @monitor.synchronize do
-              @pending_question_id = nil
-              transition!(:running) if awaiting_human?
-              @unit&.sync_state!
-            end
+            restore_after_question(unclaimed)
           end
-          if answer.nil? && Time.now >= deadline
+          if answer.nil? && deadline && monotonic_now >= deadline
             # The subagent-side timeout escalation ("proceed with your best
             # judgment") is invisible to the maestro — it woke nobody. The
             # timed-out notice re-surfaces the dead-end on the next wake so a
@@ -139,6 +84,82 @@ module Rubik
         # nil cond just means nobody is waiting on an answer.
         def notify_answer!
           @monitor.synchronize { @answer_cond&.broadcast }
+        end
+
+        private
+
+        def build_question_payload(question_id, question_text, options:, timeout:)
+          reason = Array(options).empty? ? question_text.to_s : "#{question_text} (options: #{Array(options).join(' / ')})"
+          { id: @id, role: @role, state: :waiting_input, question_id: question_id,
+            reason: reason, timeout: question_timeout(timeout) }
+        end
+
+        def enter_waiting_input!(question_id)
+          @monitor.synchronize do
+            return false unless executing?
+
+            transition!(:waiting_input)
+            # Open the pairing slot (issue #595-4 follow-up): only a reply
+            # that echoes THIS id poses as the answer, so a steering message
+            # pushed mid-window can never be consumed as the answer.
+            @pending_question_id = question_id
+            @unit&.sync_state!
+            true
+          end
+        end
+
+        def await_question_answer(question_id, deadline, unclaimed)
+          @monitor.synchronize do
+            @answer_cond ||= @monitor.new_cond
+            loop do
+              answer = pop_matching_answer(question_id, unclaimed)
+              return answer if answer
+              return nil unless awaiting_human? || executing?
+
+              remaining = deadline - monotonic_now
+              return nil unless remaining.positive?
+
+              # Sleep on the cond var INSIDE the monitor (wait atomically
+              # releases it), bounded by the monotonic deadline.
+              @answer_cond.wait(remaining)
+            end
+          end
+        end
+
+        def pop_matching_answer(question_id, unclaimed)
+          until @inbox.empty?
+            begin
+              msg = @inbox.pop(true)
+            rescue ThreadError
+              break
+            end
+            return msg.text if msg&.answer && msg.in_reply_to == question_id
+
+            unclaimed << msg
+          end
+          nil
+        end
+
+        def restore_after_question(unclaimed)
+          # Re-queue unclaimed messages in arrival order so
+          # drain_inbox_into_history (next step top) delivers them.
+          begin
+            unclaimed&.each { |msg| @inbox.push(msg) }
+          rescue StandardError => e
+            Rubik::Log.warn(:subagent, "[Questioner] re-queue of #{unclaimed.to_a.size} unclaimed " \
+                                       "inbox message(s) failed: #{e.class}: #{e.message}")
+          end
+          # Close the pairing slot BEFORE the guarded restore: after this
+          # point no push can claim the (now dead) question id.
+          @monitor.synchronize do
+            @pending_question_id = nil
+            transition!(:running) if awaiting_human?
+            @unit&.sync_state!
+          end
+        end
+
+        def monotonic_now
+          Process.clock_gettime(Process::CLOCK_MONOTONIC)
         end
       end
     end

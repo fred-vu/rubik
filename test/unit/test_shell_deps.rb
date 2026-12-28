@@ -118,4 +118,17 @@ class TestShellDeps < Minitest::Test
     assert_raises(NoMethodError) { @deps.run("task") }
     assert_raises(NoMethodError) { @deps.some_undefined_state }
   end
+
+  def test_surface_is_a_frozen_set_and_dispose_disposes_loop_context
+    assert_kind_of Set, Rubik::Orchestrator::ShellDeps::SURFACE
+    assert_predicate Rubik::Orchestrator::ShellDeps::SURFACE, :frozen?
+
+    ctx = Rubik::Runtime::Context.new
+    @loop.define_singleton_method(:loop_context) { @loop_context }
+    @loop.define_singleton_method(:loop_context=) { |v| @loop_context = v }
+    @loop.loop_context = ctx
+
+    @deps.dispose_run_context!
+    assert_predicate ctx, :disposed?
+  end
 end

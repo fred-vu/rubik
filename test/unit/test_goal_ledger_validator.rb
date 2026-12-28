@@ -444,4 +444,21 @@ class TestGoalLedgerValidator < Minitest::Test
     assert_equal :ok, out[0]
     assert_equal "via vo", out[1]["objective"]
   end
+
+  def test_per_op_rollback_restores_targeted_key_without_touching_sibling_sections
+    doc = base_doc
+    doc["tasks"] = Array.new(GL::Validator::MAX_ITEMS_PER_COLLECTION) do |i|
+      { "id" => "t#{i}", "title" => "Task #{i}", "status" => "todo" }
+    end
+    # Op 1 succeeds on open_questions; Op 2 mutates tasks (exceeding cap) and
+    # must roll back only tasks while preserving Op 1's accepted mutation.
+    verdict = validate([
+                         { "op" => "add", "path" => "/open_questions/-", "value" => "kept question" },
+                         { "op" => "add", "path" => "/tasks/-",
+                           "value" => { "id" => "overflow", "title" => "Too many", "status" => "todo" } }
+                       ], doc: doc)
+    assert_equal :partial, verdict[0]
+    assert_equal GL::Validator::MAX_ITEMS_PER_COLLECTION, verdict[1]["tasks"].size
+    assert_includes verdict[1]["open_questions"], "kept question"
+  end
 end

@@ -229,6 +229,25 @@ class TestToolTimeoutReaper < Minitest::Test
     wait_until(2.5) { TOOL_TIMEOUT.pending_kills.empty? && !TOOL_TIMEOUT.reaper_alive? }
   end
 
+  def test_reaper_uses_monotonic_clock_not_wall_time
+    worker = Thread.new { sleep 10 }
+    # Register with a 0.2s grace while Time.now is stubbed far in the future:
+    # if the reaper used wall-clock Time.now it would either miscompute the
+    # deadline or never match monotonic time.
+    mono_before = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    Time.stub(:now, -> { Time.at(0) }) do
+      TOOL_TIMEOUT.register_for_kill(worker, tool_name: "mono_reap", budget: 0.05, grace: 0.1)
+      entry = TOOL_TIMEOUT.pending_kills.find { |e| e[:tool_name] == "mono_reap" }
+      refute_nil entry
+      assert_kind_of Numeric, entry[:deadline]
+      assert_operator entry[:deadline], :>=, mono_before
+      assert wait_until(1.5) { !worker.alive? }, "reaper must reap using CLOCK_MONOTONIC despite wall-clock jump"
+    end
+  ensure
+    worker&.kill
+    wait_until(2.0) { TOOL_TIMEOUT.pending_kills.empty? && !TOOL_TIMEOUT.reaper_alive? }
+  end
+
   private
 
   # Runs a tool whose body loops forever, lets the budget abandon it, and
