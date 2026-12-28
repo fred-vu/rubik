@@ -273,4 +273,26 @@ class TestUpdateChecker < Minitest::Test
     refute callback_called
     refute thread.alive?
   end
+
+  def test_check_async_skips_spawn_when_ctx_already_disposed
+    fetched = false
+    callback_called = false
+    ctx = Rubik::Runtime::Context.new
+    ctx.dispose
+
+    checker = Rubik::UpdateChecker.new(
+      current_version: "0.22.0",
+      cache_path: @cache_path,
+      http_factory: lambda do |_uri|
+        fetched = true
+        '{"version":"0.99.0"}'
+      end
+    )
+
+    thread = checker.check_async(ctx: ctx) { |_result| callback_called = true }
+
+    assert_nil thread
+    refute fetched
+    refute callback_called
+  end
 end

@@ -131,11 +131,15 @@ module Rubik
               next
             end
 
+            fiber_events = 0
+            fiber_events |= READABLE if events.anybits?(READABLE) && slot[:read].key?(fiber)
+            fiber_events |= WRITABLE if events.anybits?(WRITABLE) && slot[:write].key?(fiber)
+
             # Drop both interest directions for this fiber; if it waits again
             # it re-registers with a fresh generation.
             slot[:read].delete(fiber)
             slot[:write].delete(fiber)
-            push(fiber, value: events, generation: gen)
+            push(fiber, value: fiber_events, generation: gen)
           end
           @io_waiters.delete(io) if slot[:read].empty? && slot[:write].empty?
         end

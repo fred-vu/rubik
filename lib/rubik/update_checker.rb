@@ -52,6 +52,8 @@ module Rubik
     end
 
     def check_async(ctx: nil, &on_update)
+      return nil if ctx.respond_to?(:disposed?) && ctx.disposed?
+
       disposed = false
       thread = Thread.new do
         result = check

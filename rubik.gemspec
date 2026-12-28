@@ -25,7 +25,7 @@ Gem::Specification.new do |spec|
     "bin/rubik", "bin/rubik.bat", "bin/rubik.cmd", "bin/rubik.ps1",
     "README.md", "LICENSE", "CHANGELOG.md", "ATTRIBUTION.md"
   ]
-  tracked_files = if File.directory?(File.join(__dir__, ".git"))
+  tracked_files = if File.exist?(File.join(__dir__, ".git"))
                     begin
                       raw = IO.popen(["git", "ls-files", "-z"], chdir: __dir__, err: File::NULL, &:read)
                       raw.split("\x0") if $CHILD_STATUS&.success? && raw && !raw.empty?
@@ -39,7 +39,7 @@ Gem::Specification.new do |spec|
                              File.file?(File.join(__dir__, path))
                          end
                        else
-                         Dir["lib/**/*.{rb,yaml}", *exact_files]
+                         Dir.glob(["lib/**/*.{rb,yaml}", *exact_files], base: __dir__)
                        end
   spec.bindir        = "bin"
   spec.executables   = ["rubik"]
