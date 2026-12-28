@@ -39,8 +39,9 @@ module Rubik
           needed.each do |k|
             next if satisfaction&.call(k)
 
-            providers = (provider_map[k] || []) + (provider_map[Rubik::Coeffects.canonical(k)] || [])
-            providers.each { |p| prereqs << p if p != consumer && fibers.include?(p) }
+            provider_map[k]&.each { |p| prereqs << p if p != consumer }
+            canon = Rubik::Coeffects.canonical(k)
+            provider_map[canon]&.each { |p| prereqs << p if p != consumer } if canon && canon != k
           end
           in_degree[consumer] = prereqs.size
           prereqs.each { |p| dependents[p] << consumer }

@@ -7,25 +7,7 @@ require_relative "vakanuvis_adoption"
 
 module Rubik
   module Benchmark
-    class MetricResult
-      attr_reader :name, :target, :measured, :passed
-
-      def initialize(name:, target:, measured:, passed:)
-        @name = name
-        @target = target
-        @measured = measured
-        @passed = passed
-      end
-
-      def to_h
-        {
-          name: @name,
-          target: @target,
-          measured: @measured,
-          passed: @passed
-        }
-      end
-    end
+    MetricResult = Data.define(:name, :target, :measured, :passed)
 
     class Runner
       # Seeded fixtures keep the ranking ratio reproducible across runs.
