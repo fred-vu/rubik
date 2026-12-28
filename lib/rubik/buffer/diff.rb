@@ -5,7 +5,7 @@ require "diff/lcs/hunk"
 
 module Rubik
   module Buffer
-    class Diff
+    module Diff
       # Line diffs are only meaningful for text. Binary buffers (issue #628)
       # get a placeholder instead of a fake diff produced by scrubbing away
       # the very bytes that differ.

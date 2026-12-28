@@ -525,6 +525,26 @@ class TestSandboxDrivers < Minitest::Test
     end
   end
 
+  def test_docker_and_podman_reject_bind_mount_paths_containing_colon
+    skip "colons in directory names are invalid on Windows" if Gem.win_platform?
+
+    colon_dir = File.join(@temp_dir, "bad:dir")
+    FileUtils.mkdir_p(colon_dir)
+
+    [Rubik::Sandbox::Driver::DockerDriver, Rubik::Sandbox::Driver::PodmanDriver].each do |klass|
+      driver = klass.new(allowed_dirs: [colon_dir])
+      err = assert_raises(Rubik::Error, "#{klass} must fail closed on ':' in workspace path") do
+        driver.run("echo hi", chdir: colon_dir, verified: true)
+      end
+      assert_includes err.message, ":"
+
+      err2 = assert_raises(Rubik::Error, "#{klass} must fail closed on ':' in allowed_dirs") do
+        driver.run("echo hi", chdir: @temp_dir, verified: true)
+      end
+      assert_includes err2.message, ":"
+    end
+  end
+
   private
 
   def capture_process_args(cmd)

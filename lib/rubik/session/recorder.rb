@@ -133,22 +133,7 @@ module Rubik
       end
 
       def switch_session_file(target_file, cleanup_empty_current: true, parent_session_id: nil)
-        if cleanup_empty_current && @session_file && File.exist?(@session_file) && File.expand_path(@session_file) != File.expand_path(target_file)
-          begin
-            lines = File.readlines(@session_file).reject { |l| l.strip.empty? }
-            is_empty_or_only_start = lines.empty? || (lines.size == 1 && (
-              begin
-                ev = JSON.parse(lines.first)
-                ev["type"] == "session_start"
-              rescue JSON::ParserError
-                false
-              end
-            ))
-            File.delete(@session_file) if is_empty_or_only_start
-          rescue StandardError => e
-            Rubik::Log.warn(:session, "session-file cleanup failed for #{@session_file}: #{e.class}: #{e.message}")
-          end
-        end
+        discard_if_empty! if cleanup_empty_current && @session_file && File.exist?(@session_file) && File.expand_path(@session_file) != File.expand_path(target_file)
 
         @session_file = target_file
         @events = []

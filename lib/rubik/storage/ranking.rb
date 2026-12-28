@@ -24,6 +24,12 @@ module Rubik
       TITLE_TIER_BONUS = 1.0
       TAGS_TIER_BONUS = 0.5
 
+      DescendingString = Data.define(:value) do
+        def <=>(other)
+          other.value <=> value
+        end
+      end
+
       # One public entry. Store#search_ranked supplies the corpus entries —
       # each `{records:, haystacks:, folded_fields:, has:}` where `has` is
       # the per-token include? matrix produced by the single AND/OR pass —
@@ -33,34 +39,35 @@ module Rubik
         return [] if corpus.empty?
 
         total = corpus.sum { |c| c[:records].size }
+        return [] if total.zero?
+
         avgdl = corpus.sum { |c| c[:haystacks].sum(&:bytesize) }.fdiv(total)
+        avgdl = 1.0 if avgdl.zero?
         dfs = tokens.each_index.map { |ti| corpus.sum { |c| c[:has][ti].count(true) } }
+        idfs = dfs.map { |df| df.zero? ? 0.0 : Math.log(((total - df + 0.5) / (df + 0.5)) + 1) }
 
         gate = ranked_gate(require_all)
         scored = corpus.flat_map do |c|
           c[:records].each_index.select { |i| gate.call(c[:has], i) }.map do |i|
+            dl = c[:haystacks][i].bytesize
+            len_norm = BM25_K1 * (1 - BM25_B + (BM25_B * dl / avgdl))
             score = tokens.each_with_index.sum do |token, ti|
-              df = dfs[ti]
-              next 0.0 if df.zero?
+              idf = idfs[ti]
+              next 0.0 if idf.zero?
 
               # PERF: count_occurrences using String#index avoids Array allocation of String#scan
               tf = count_occurrences(c[:haystacks][i], token)
               next 0.0 if tf.zero?
 
-              idf = Math.log(((total - df + 0.5) / (df + 0.5)) + 1)
-              dl = c[:haystacks][i].bytesize
-              idf * (tf * (BM25_K1 + 1)) / (tf + (BM25_K1 * (1 - BM25_B + (BM25_B * dl / avgdl))))
+              idf * (tf * (BM25_K1 + 1)) / (tf + len_norm)
             end
             # PERF: pass cached folded title and tags to avoid String folding & array join allocations per score
             f_title, f_tags = c[:folded_fields][i]
             [score + field_tier_bonus(tokens, f_title, f_tags), c[:records][i]]
           end
         end
-        ordered = scored.sort do |(score_a, rec_a), (score_b, rec_b)|
-          (score_b <=> score_a).nonzero? ||
-            (rec_b["updated_at"].to_s <=> rec_a["updated_at"].to_s).nonzero? ||
-            (rec_a["type"].to_s <=> rec_b["type"].to_s).nonzero? ||
-            (rec_a["row"].to_i <=> rec_b["row"].to_i)
+        ordered = scored.sort_by do |score, rec|
+          [-score, DescendingString.new(rec["updated_at"].to_s), rec["type"].to_s, rec["row"].to_i]
         end
         ordered.map { |_score, record| record }
       end
