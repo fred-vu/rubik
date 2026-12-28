@@ -7,7 +7,7 @@ module Rubik
     # Generates empathetic, actionable Elm-compiler-style error diagnostics (Plan 56 D-2).
     # Combines clear problem statements, context inspection, "Did you mean?" suggestions,
     # and numbered next steps to optimize LLM self-healing on first attempt.
-    class DiagnosticReporter
+    module DiagnosticReporter
       HEADER_WIDTH = 70
 
       def self.box_header(title)

@@ -93,6 +93,8 @@ module Rubik
           "files" => {}
         }
 
+        norm_root_prefix = "#{Rubik::Platform.normalize_path_raw(@root_dir)}/"
+
         file_symbols_hash.each do |file_path, syms|
           next if syms.nil? || syms.empty?
 
@@ -105,10 +107,9 @@ module Rubik
           end
           next unless stat&.file?
 
-          norm_root = Rubik::Platform.normalize_path_raw(@root_dir)
           norm_full = Rubik::Platform.normalize_path_raw(full_path)
-          rel_path = if norm_full.start_with?("#{norm_root}/")
-                       norm_full.delete_prefix("#{norm_root}/")
+          rel_path = if norm_full.start_with?(norm_root_prefix)
+                       norm_full.delete_prefix(norm_root_prefix)
                      else
                        file_path.to_s.tr("\\", "/")
                      end

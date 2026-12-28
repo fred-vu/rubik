@@ -245,28 +245,20 @@ module Rubik
         [verified, error_diagnostic]
       end
 
-      # Phase 3: apply the promoted command inside a disposable transaction
-      # sub-context. Returns a Promotion on success or a ToolOutput error with
-      # the rollback report; the `phase` marker distinguishes Promotion from
-      # Persistence failures. Rollbacks are named objects (see RollbackState)
-      # registered in LIFO order into the promotion sub-context.
+      # Phase 3: apply the promoted command inside a disposable transaction sub-context.
       def promote(target, lang, proposed_cmd, root_ctx)
-        # Live changes belong to a disposable transaction. Successful project
-        # persistence is an operator decision and outlives lifecycle cleanup.
         promotion_ctx = root_ctx.extend
         state = RollbackState.new
         @repair_scopes ||= {}
-        cfg_key = { "lsp" => "lsp.servers", "test_runner" => "test.runners",
-                    "linter" => "linter.commands" }[target]
+        cfg_key = { "lsp" => "lsp.servers", "test_runner" => "test.runners", "linter" => "linter.commands" }[target]
         cfg_key = "#{cfg_key}.#{lang}" if cfg_key
         prev_cmd = @config&.fetch(cfg_key) if cfg_key
         service_key = "#{{ 'test_runner' => 'runner' }.fetch(target, target)}:#{lang}"
-        previous_services = root_ctx.services
         phase = "Promotion"
         begin
           promotion_ctx.on_dispose(ServiceRollback.new(
                                      root_ctx: root_ctx, promotion_ctx: promotion_ctx, service_key: service_key,
-                                     previous_services: previous_services, target: target, lang: lang,
+                                     previous_services: root_ctx.services, target: target, lang: lang,
                                      lsp_manager: @lsp_manager, repair_scopes: @repair_scopes, state: state
                                    ))
           if cfg_key && @config
@@ -274,52 +266,7 @@ module Rubik
             @config.set(cfg_key, proposed_cmd)
           end
 
-          case target
-          when "lsp"
-            raise RepairRuntimeError, "LSP manager and config are required for live activation" unless @lsp_manager && @config
-
-            had_client = !@lsp_manager.clients[lang].nil?
-            # The manager owns its client table. Restore the old configured
-            # client on rollback; probe clients never enter that table.
-            promotion_ctx.on_dispose(LspClientRollback.new(
-                                       lsp_manager: @lsp_manager, lang: lang, config: @config, cfg_key: cfg_key,
-                                       prev_cmd: prev_cmd, root_ctx: root_ctx, had_client: had_client, state: state
-                                     ))
-            @lsp_manager.stop_client(lang)
-            start_res = @lsp_manager.start_client(lang)
-            raise RepairRuntimeError, "Failed to start LSP server: #{start_res}" unless start_res.is_a?(Hash) && start_res[:ok]
-
-            service = @lsp_manager.clients[lang]
-            raise RepairRuntimeError, "LSP manager reported success without an active client" unless service
-          when "test_runner", "linter"
-            if @adapter_registry
-              adapter = @adapter_registry.get(lang)
-              if adapter
-                field = target == "test_runner" ? :custom_test_cmd : :custom_format_cmd
-                old_config = adapter.config
-                old_value = adapter.custom_command(field)
-                # The public API validates exactly once before mutating. The
-                # rollback is registered first so any later failure in this
-                # phase restores the previous command and config.
-                promotion_ctx.on_dispose(AdapterFieldRollback.new(adapter: adapter, field: field,
-                                                                  old_value: old_value, old_config: old_config, state: state))
-                adapter.apply_custom_command!(field, proposed_cmd, config: @config)
-              else
-                options = target == "test_runner" ? { test_cmd: proposed_cmd } : { format_cmd: proposed_cmd }
-                factory = @adapter_factory || Rubik::CompositionWiring
-                adapter = factory.build_generic_adapter(lang, guard: @guard, **options)
-                adapter.config = @config
-                promotion_ctx.on_dispose(AdapterUnregisterRollback.new(
-                                           adapter_registry: @adapter_registry, lang: lang, adapter: adapter, state: state
-                                         ))
-                @adapter_registry.register(lang, adapter)
-              end
-            end
-            service = proposed_cmd
-          when "command"
-            service = proposed_cmd
-          end
-
+          service = activate_promoted_target(target, lang, proposed_cmd, cfg_key, prev_cmd, root_ctx, promotion_ctx, state)
           root_ctx.provide(service_key, service)
           phase = "Persistence"
           persist_res = @config.set(cfg_key, proposed_cmd, persist: :project) if cfg_key && @config
@@ -331,6 +278,48 @@ module Rubik
           return ToolOutput.error("#{phase} failed for #{target} (#{lang}): #{e.message}; #{detail}")
         end
         Promotion.new(promotion_ctx: promotion_ctx, service_key: service_key, state: state)
+      end
+
+      def activate_promoted_target(target, lang, proposed_cmd, cfg_key, prev_cmd, root_ctx, promotion_ctx, state)
+        case target
+        when "lsp" then promote_lsp(lang, cfg_key, prev_cmd, root_ctx, promotion_ctx, state)
+        when "test_runner", "linter" then promote_adapter(target, lang, proposed_cmd, promotion_ctx, state)
+        else proposed_cmd
+        end
+      end
+
+      def promote_lsp(lang, cfg_key, prev_cmd, root_ctx, promotion_ctx, state)
+        raise RepairRuntimeError, "LSP manager and config are required for live activation" unless @lsp_manager && @config
+
+        had_client = !@lsp_manager.clients[lang].nil?
+        promotion_ctx.on_dispose(LspClientRollback.new(
+                                   lsp_manager: @lsp_manager, lang: lang, config: @config, cfg_key: cfg_key,
+                                   prev_cmd: prev_cmd, root_ctx: root_ctx, had_client: had_client, state: state
+                                 ))
+        @lsp_manager.stop_client(lang)
+        start_res = @lsp_manager.start_client(lang)
+        raise RepairRuntimeError, "Failed to start LSP server: #{start_res}" unless start_res.is_a?(Hash) && start_res[:ok]
+
+        @lsp_manager.clients[lang] || raise(RepairRuntimeError, "LSP manager reported success without an active client")
+      end
+
+      def promote_adapter(target, lang, proposed_cmd, promotion_ctx, state)
+        return proposed_cmd unless @adapter_registry
+
+        adapter = @adapter_registry.get(lang)
+        if adapter
+          field = target == "test_runner" ? :custom_test_cmd : :custom_format_cmd
+          promotion_ctx.on_dispose(AdapterFieldRollback.new(adapter: adapter, field: field,
+                                                            old_value: adapter.custom_command(field), old_config: adapter.config, state: state))
+          adapter.apply_custom_command!(field, proposed_cmd, config: @config)
+        else
+          options = target == "test_runner" ? { test_cmd: proposed_cmd } : { format_cmd: proposed_cmd }
+          adapter = (@adapter_factory || Rubik::CompositionWiring).build_generic_adapter(lang, guard: @guard, **options)
+          adapter.config = @config
+          promotion_ctx.on_dispose(AdapterUnregisterRollback.new(adapter_registry: @adapter_registry, lang: lang, adapter: adapter, state: state))
+          @adapter_registry.register(lang, adapter)
+        end
+        proposed_cmd
       end
 
       def verify_binary(target, lang, proposed_cmd, sub_ctx, probe_args: nil)

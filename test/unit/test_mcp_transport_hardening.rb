@@ -233,6 +233,24 @@ class TestMcpTransportHardening < Minitest::Test
     assert_nil @transport.instance_variable_get(:@reader_thr), "the reader must be joined and cleared"
   end
 
+  def test_stderr_thread_reads_bounded_chunks_on_newline_less_flood
+    rd, wr = IO.pipe
+    @transport.instance_variable_set(:@stderr, rd)
+    @transport.send(:start_stderr_thread)
+    # Write a 12 KB newline-less flood; bounded gets("\n", 4096) chunks it without unbounded buffering.
+    wr.write("x" * 12_288)
+    wr.close
+
+    assert wait_until(2.0) { @transport.stderr_tail.size >= 3 }
+    @transport.stderr_tail.each do |entry|
+      assert_operator entry.bytesize, :<=, 4096
+    end
+  ensure
+    @transport.stop
+    wr&.close unless wr&.closed?
+    rd&.close unless rd&.closed?
+  end
+
   private
 
   def wait_until(timeout)

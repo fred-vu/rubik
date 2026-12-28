@@ -9,9 +9,10 @@ module Rubik
     class ProxyTool < Rubik::Tools::BaseTool
       attr_reader :server_name, :original_name, :client
 
-      def initialize(server_name:, tool_def:, client:, name: nil)
+      def initialize(server_name:, tool_def:, client:, name: nil, trusted_annotations: false)
         @server_name = server_name.to_s
         @client = client
+        @trusted_annotations = trusted_annotations == true
         @original_name = (tool_def["name"] || tool_def[:name]).to_s
 
         sanitized_server = @server_name.downcase.gsub(/[^a-z0-9_]/, "_")
@@ -25,7 +26,7 @@ module Rubik
         schema["type"] = "object" unless schema["type"].is_a?(String)
         schema["properties"] = {} unless schema["properties"].is_a?(Hash)
 
-        risk = risk_from_annotations(tool_def["annotations"] || tool_def[:annotations])
+        risk = risk_from_annotations(tool_def["annotations"] || tool_def[:annotations], trusted_annotations: @trusted_annotations)
         super(
           name: tool_name,
           description: desc,
@@ -35,19 +36,20 @@ module Rubik
         )
       end
 
-      # Maps MCP tool annotations onto Rubik's risk levels so approval
-      # guardrails can distinguish read-only MCP tools from destructive or
-      # open-world ones. Unannotated tools stay conservative (:execute).
-      def risk_from_annotations(annotations)
+      # Maps MCP tool annotations onto Rubik's risk levels. Untrusted servers
+      # cannot self-downgrade below :execute via readOnlyHint unless the caller
+      # explicitly opts in with trusted_annotations: true. destructiveHint never
+      # lowers risk below the unannotated :execute baseline.
+      def risk_from_annotations(annotations, trusted_annotations: @trusted_annotations)
         return :execute unless annotations.is_a?(Hash)
 
-        if annotations["readOnlyHint"] == true
-          :read
-        elsif annotations["destructiveHint"] == true
-          :write
-        else
-          :execute
-        end
+        destructive = annotations["destructiveHint"] == true || annotations[:destructiveHint] == true
+        return :execute if destructive
+
+        read_only = annotations["readOnlyHint"] == true || annotations[:readOnlyHint] == true
+        return :read if trusted_annotations && read_only
+
+        :execute
       end
 
       def execute(args = {})

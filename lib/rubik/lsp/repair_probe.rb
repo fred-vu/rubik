@@ -105,7 +105,7 @@ module Rubik
         sub_ctx.on_dispose { output.close! }
         options = { chdir: @root_dir, in: File::NULL, out: output, err: output }
         options[:pgroup] = true unless Rubik::Platform.windows?
-        pid = Process.spawn(*argv, **options)
+        pid = Process.spawn(Rubik::Platform.credential_free_env, *argv, **options)
         pid_identity = Rubik::Platform.process_identity(pid)
         reaped = false
         sub_ctx.on_dispose do

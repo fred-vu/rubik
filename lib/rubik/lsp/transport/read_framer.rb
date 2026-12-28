@@ -9,6 +9,8 @@ module Rubik
       # reader thread or transport lifecycle state.
       class ReadFramer
         MAX_FRAME_SIZE = 16 * 1024 * 1024
+        MAX_HEADER_LINE_BYTES = 8192
+        MAX_HEADER_COUNT = 64
         BODY_READ_TIMEOUT = 5.0
         HEADER_READ_TIMEOUT = 5.0
         BODY_READ_CHUNK = 64 * 1024
@@ -47,56 +49,47 @@ module Rubik
           read_body_with_deadline(content_length)
         end
 
-        # Deadline-bounded header line read. Byte-at-a-time with read_nonblock
-        # (rather than gets) is deliberate: gets blocks forever on a partial
-        # line such as "Content-Ty" with no trailing newline, and a bulk read
-        # would over-consume body bytes belonging to the frame. The deadline
-        # starts with the line's FIRST byte — an idle server between frames is
-        # normal and must not be declared crashed (issue #697).
+        # Deadline-bounded header line read (byte-at-a-time avoids over-reading body bytes, issue #697).
         def read_header_line_with_deadline
           stdout = @stdout_reader.call
-          # Scripted IO doubles (StringIO, header-only fakes) cannot take the
-          # select/read_nonblock deadline path; keep their original gets read.
-          return stdout.gets unless stdout.respond_to?(:read_nonblock)
+          return read_bounded_gets(stdout) unless stdout.respond_to?(:read_nonblock)
 
           line = String.new(encoding: Encoding::ASCII_8BIT)
           deadline = nil
           until line.end_with?("\n")
             remaining = deadline && (deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC))
-            # IO.select rejects a negative timeout; a missed deadline means the
-            # next poll must be immediate (ready nil -> timeout path below).
             remaining = 0 if remaining&.negative?
             begin
               ready = IO.select([stdout], nil, nil, remaining) # rubocop:disable Lint/IncompatibleIoSelectWithFiberScheduler
             rescue TypeError
-              return stdout.gets
+              return read_bounded_gets(stdout)
             end
             if ready.nil?
               @on_failure.call("LSP response header read timed out after #{@header_timeout.call}s")
               return nil
             end
 
-            begin
-              byte = stdout.read_nonblock(1, exception: false)
+            byte = begin
+              stdout.read_nonblock(1, exception: false)
             rescue IOError
-              return nil
+              return nil # rubocop:disable Lint/NoReturnInBeginEndBlocks -- EOF/closed pipe unwinds frame read
             end
             case byte
             when :wait_readable then next
-            when nil then return nil # EOF
+            when nil then return nil
             else
               deadline ||= Process.clock_gettime(Process::CLOCK_MONOTONIC) + @header_timeout.call
               line << byte
+              if line.bytesize > MAX_HEADER_LINE_BYTES
+                @on_failure.call("LSP response header line exceeded #{MAX_HEADER_LINE_BYTES} bytes")
+                return nil
+              end
             end
           end
           line
         end
 
-        # Deadline-bounded exact read of a frame body. IO.select bounds the wait
-        # for readability; readpartial is non-blocking once data is ready. On
-        # timeout or EOF after a partial read we record @reader_failure and
-        # return nil, so the caller breaks the loop and the ensure block marks
-        # the reader dead — the circuit breaker can then trip (issue #631).
+        # Deadline-bounded exact read of a frame body (issue #631).
         def read_body_with_deadline(length)
           stdout = @stdout_reader.call
           body = String.new(encoding: Encoding::ASCII_8BIT)
@@ -134,14 +127,34 @@ module Rubik
 
         private
 
+        def read_bounded_gets(stdout)
+          line = if stdout.is_a?(IO) || stdout.is_a?(StringIO) || stdout.method(:gets).arity != 0
+                   stdout.gets("\n", MAX_HEADER_LINE_BYTES + 1)
+                 else
+                   stdout.gets
+                 end
+          if line && line.bytesize > MAX_HEADER_LINE_BYTES
+            @on_failure.call("LSP response header line exceeded #{MAX_HEADER_LINE_BYTES} bytes")
+            return nil
+          end
+          line
+        end
+
         def read_content_length
           content_length = nil
+          header_count = 0
           loop do
             header_line = read_header_line_with_deadline
             break if header_line.nil?
 
             stripped = header_line.strip
             break if stripped.empty?
+
+            header_count += 1
+            if header_count > MAX_HEADER_COUNT
+              @on_failure.call("LSP server sent too many headers (> #{MAX_HEADER_COUNT})")
+              return nil
+            end
 
             next unless stripped.downcase.start_with?("content-length:")
 

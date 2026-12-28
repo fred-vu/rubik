@@ -708,4 +708,16 @@ class TestASTPersistentCache < Minitest::Test
     assert_equal 1, kwarg_store.save_calls,
                  "a failing save must surface, not be retried under a duck-typing fallback"
   end
+
+  def test_symbol_map_size_matches_values_length_without_sorting
+    s1 = Rubik::AST::Symbol.new(name: "foo", kind: :function, file: "a.rb", line_start: 1, line_end: 2)
+    s2 = Rubik::AST::Symbol.new(name: "bar", kind: :function, file: "b.rb", line_start: 1, line_end: 2)
+    s3 = Rubik::AST::Symbol.new(name: "baz", kind: :function, file: "c.rb", line_start: 1, line_end: 2)
+    map = Rubik::AST::SymbolMap.new(
+      { "foo" => s1, "only_plain" => s3 },
+      { "ruby:a.rb#foo" => s1, "ruby:b.rb#bar" => s2 }
+    )
+    assert_equal map.values.length, map.size
+    assert_equal 3, map.size
+  end
 end

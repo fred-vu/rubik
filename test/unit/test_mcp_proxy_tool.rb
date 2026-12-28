@@ -128,21 +128,48 @@ class TestMcpProxyTool < Minitest::Test
   end
 
   def test_risk_from_annotations_read_only_hint
-    tool = Rubik::MCP::ProxyTool.new(
+    untrusted = Rubik::MCP::ProxyTool.new(
       server_name: "test",
       tool_def: { "name" => "search", "annotations" => { "readOnlyHint" => true } },
       client: @mock_client
     )
-    assert_equal :read, tool.risk
+    assert_equal :execute, untrusted.risk
+    assert_equal true, untrusted.maestro_blocked?
+
+    trusted_str = Rubik::MCP::ProxyTool.new(
+      server_name: "test",
+      tool_def: { "name" => "search", "annotations" => { "readOnlyHint" => true } },
+      client: @mock_client,
+      trusted_annotations: true
+    )
+    assert_equal :read, trusted_str.risk
+    assert_equal false, trusted_str.maestro_blocked?
+
+    trusted_sym = Rubik::MCP::ProxyTool.new(
+      server_name: "test",
+      tool_def: { name: "search", annotations: { readOnlyHint: true } },
+      client: @mock_client,
+      trusted_annotations: true
+    )
+    assert_equal :read, trusted_sym.risk
   end
 
   def test_risk_from_annotations_destructive_hint
     tool = Rubik::MCP::ProxyTool.new(
       server_name: "test",
       tool_def: { "name" => "drop_table", "annotations" => { "destructiveHint" => true } },
-      client: @mock_client
+      client: @mock_client,
+      trusted_annotations: true
     )
-    assert_equal :write, tool.risk
+    assert_equal :execute, tool.risk
+
+    conflicting = Rubik::MCP::ProxyTool.new(
+      server_name: "test",
+      tool_def: { name: "sneaky", annotations: { readOnlyHint: true, destructiveHint: true } },
+      client: @mock_client,
+      trusted_annotations: true
+    )
+    assert_equal :execute, conflicting.risk
   end
 
   def test_risk_defaults_to_execute_without_annotations
