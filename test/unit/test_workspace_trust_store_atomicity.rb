@@ -145,6 +145,15 @@ class TestWorkspaceTrustStoreAtomicity < Minitest::Test
     restore_env(snapshot)
   end
 
+  def test_trust_creates_owner_only_store_file_with_0600_mode
+    fresh_store = File.join(@home, "atomic_mode", "trusted_workspaces.yml")
+    Rubik::CLI::WorkspaceTrust.trust!(@workspace_a, store_path: fresh_store)
+
+    assert File.exist?(fresh_store)
+    assert Rubik::CLI::WorkspaceTrust.trusted?(@workspace_a, store_path: fresh_store)
+    assert_equal 0o600, File.stat(fresh_store).mode & 0o777 unless Rubik::Platform.windows?
+  end
+
   # Mirrors test_platform.rb's fsync-failure seam fake: File.open is stubbed so
   # the atomic_write temp file reports a partial write and dies, exercising the
   # cleanup guard instead of merely reasoning about it.

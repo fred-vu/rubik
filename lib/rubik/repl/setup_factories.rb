@@ -27,7 +27,7 @@ module Rubik
           buffer_manager: @buffer_manager, context_index: @context_index,
           shell: self, runtime_manager: @runtime_manager,
           overlay_storage: @overlay_storage, lsp_manager: @lsp_manager,
-          config: @config, root_dir: Dir.pwd
+          config: @config, root_dir: @buffer_manager&.root_dir || Dir.pwd
         )
       end
 

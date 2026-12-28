@@ -168,7 +168,7 @@ module Rubik
         else
           http = Net::HTTP.new(uri.host, uri.port)
           http.use_ssl = uri.is_a?(URI::HTTPS)
-          http.open_timeout = open_timeout
+          http.open_timeout = effective_timeout(open_timeout, deadline, clock)
           http.read_timeout = effective_timeout(timeout, deadline, clock)
           request = Net::HTTP::Get.new(uri)
           headers.each { |key, value| request[key] = value }

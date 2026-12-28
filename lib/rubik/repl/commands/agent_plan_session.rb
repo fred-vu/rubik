@@ -52,36 +52,7 @@ module Rubik
             res = continue_on_budget_exhaustion(ctx, orchestrator, res)
 
             if res[:ok]
-              full_plan_text = res[:output].to_s
-              max_chars = Rubik::Config.get(ctx.config, "tools.max_output_chars", Rubik::Text::Truncator::DEFAULT_MAX_CHARS)
-              max_lines = Rubik::Config.get(ctx.config, "tools.max_output_lines", Rubik::Text::Truncator::DEFAULT_MAX_LINES)
-              strategy = Rubik::Text::Truncator.resolve_strategy(
-                Rubik::Config.get(ctx.config, "tools.truncation_strategy", Rubik::Text::Truncator::DEFAULT_STRATEGY)
-              )
-              trunc = Rubik::Text::Truncator.truncate(full_plan_text, max_chars: max_chars, max_lines: max_lines, strategy: strategy)
-              # Display stays bounded for readability, but execution uses the
-              # full in-memory plan; the user is told about this before approving.
-              plan_text = trunc[:text]
-              saved_plan = persist_plan(ctx, task, full_plan_text)
-              ctx.out.puts "\n=== Proposed Plan ==="
-              ctx.out.puts plan_text
-              ctx.out.puts "=====================\n"
-              notice = plan_abbreviation_notice(trunc, saved_plan) if trunc[:truncated]
-              ctx.out.puts notice if notice
-              recorded_plan_text = notice ? "#{plan_text}\n#{notice}" : plan_text
-              # Fail closed: ask_yes_no returns the default on Ctrl+C/EOF, so
-              # "y" would execute an unapproved plan on a non-interactive turn.
-              ans = ctx.ask_yes_no("[Rubik::Plan] Should the plan be applied?", default: "n")
-              if ["y", "yes", "evet"].include?(ans)
-                ctx.out.puts "[Rubik::Act] Executing approved plan..."
-                # Record the plan pair BEFORE the nested turn so its rows follow
-                # in chronology and the execution output is never duplicated.
-                record_pair.call(recorded_plan_text)
-                ctx.execute_free_text("Execute the following approved plan step by step:\n#{full_plan_text}")
-              else
-                ctx.out.puts "[Rubik] Plan cancelled."
-                record_pair.call("#{recorded_plan_text}\n[Rubik] Plan cancelled.")
-              end
+              present_and_apply_plan(ctx, task, res[:output].to_s, record_pair)
             else
               message = "Plan could not be generated: #{res[:error]}"
               ctx.out.puts message
@@ -104,6 +75,38 @@ module Rubik
           Rubik::Log.error(:repl, "[Rubik::Plan] generation failed: #{e.class}: #{message}")
           ctx.out.puts message
           record_pair&.call(message)
+        end
+
+        def present_and_apply_plan(ctx, task, full_plan_text, record_pair)
+          max_chars = Rubik::Config.get(ctx.config, "tools.max_output_chars", Rubik::Text::Truncator::DEFAULT_MAX_CHARS)
+          max_lines = Rubik::Config.get(ctx.config, "tools.max_output_lines", Rubik::Text::Truncator::DEFAULT_MAX_LINES)
+          strategy = Rubik::Text::Truncator.resolve_strategy(
+            Rubik::Config.get(ctx.config, "tools.truncation_strategy", Rubik::Text::Truncator::DEFAULT_STRATEGY)
+          )
+          trunc = Rubik::Text::Truncator.truncate(full_plan_text, max_chars: max_chars, max_lines: max_lines, strategy: strategy)
+          # Display stays bounded for readability, but execution uses the
+          # full in-memory plan; the user is told about this before approving.
+          plan_text = trunc[:text]
+          saved_plan = persist_plan(ctx, task, full_plan_text)
+          ctx.out.puts "\n=== Proposed Plan ==="
+          ctx.out.puts plan_text
+          ctx.out.puts "=====================\n"
+          notice = plan_abbreviation_notice(trunc, saved_plan) if trunc[:truncated]
+          ctx.out.puts notice if notice
+          recorded_plan_text = notice ? "#{plan_text}\n#{notice}" : plan_text
+          # Fail closed: ask_yes_no returns the default on Ctrl+C/EOF, so
+          # "y" would execute an unapproved plan on a non-interactive turn.
+          ans = ctx.ask_yes_no("[Rubik::Plan] Should the plan be applied?", default: "n")
+          if ["y", "yes", "evet"].include?(ans)
+            ctx.out.puts "[Rubik::Act] Executing approved plan..."
+            # Record the plan pair BEFORE the nested turn so its rows follow
+            # in chronology and the execution output is never duplicated.
+            record_pair.call(recorded_plan_text)
+            ctx.execute_free_text("Execute the following approved plan step by step:\n#{full_plan_text}")
+          else
+            ctx.out.puts "[Rubik] Plan cancelled."
+            record_pair.call("#{recorded_plan_text}\n[Rubik] Plan cancelled.")
+          end
         end
 
         # rubik://storage is the SSOT for long-horizon artifacts: a plan is

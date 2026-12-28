@@ -148,7 +148,7 @@ module Rubik
         effective_reading = reading && synchronize { @reading }
         @write_monitor.synchronize do
           @output.print "\r\e[2K" if effective_reading
-          items.each { |item| @output.puts Rubik::UI::Capability.strip_ansi(item.to_s) }
+          items.each { |item| @output.puts item.to_s }
           redisplay_cleanly if effective_reading
           @output.flush if @output.respond_to?(:flush)
         end

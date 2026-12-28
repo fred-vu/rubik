@@ -214,10 +214,10 @@ module Rubik
             " ✔ [Obs] #{summary_line} (#{duration_ms}ms)"
           else
             err = step_info[:error]
-            err = output.lines.first.to_s.strip if err.nil? || err.empty?
+            err = output.each_line.first.to_s.strip if err.nil? || err.empty?
             err = "Command failed" if err.empty?
             if err.start_with?("Security blocked:") || output.start_with?("Security blocked:")
-              sec_line = output.lines.first.to_s.strip
+              sec_line = output.each_line.first.to_s.strip
               hint = security_hint(step_info)
               msg = hint ? "#{sec_line} [#{hint}]" : sec_line
               " ⚠ [Security] #{msg}"
@@ -226,16 +226,16 @@ module Rubik
             end
           end
         when LEVEL_VERBOSE
-          lines_size = step_info[:line_count] || output.lines.size
+          lines_size = step_info[:line_count] || output.each_line.count
           byte_size = step_info[:byte_size] || output.bytesize
           if status == :ok
             header = " ✔ [Obs] #{lines_size} lines (#{byte_size} B, #{duration_ms}ms)"
           else
             err = step_info[:error]
-            err = output.lines.first.to_s.strip if err.nil? || err.empty?
+            err = output.each_line.first.to_s.strip if err.nil? || err.empty?
             err = "Command failed" if err.empty?
             if err.start_with?("Security blocked:") || output.start_with?("Security blocked:")
-              sec_line = output.lines.first.to_s.strip
+              sec_line = output.each_line.first.to_s.strip
               hint = security_hint(step_info)
               msg = hint ? "#{sec_line} [#{hint}]" : sec_line
               return " ⚠ [Security] #{msg}"
@@ -246,7 +246,7 @@ module Rubik
           if output.empty?
             header
           else
-            preview = output.lines.first(5).map { |l| "     #{l.chomp}" }.join("\n")
+            preview = output.each_line.take(5).map { |l| "     #{l.chomp}" }.join("\n")
             "#{header}\n   ↳ Preview:\n#{preview}"
           end
         when LEVEL_DEBUG

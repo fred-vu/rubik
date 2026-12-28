@@ -6,7 +6,7 @@ require_relative "../config/workspace_trust_store"
 
 module Rubik
   module CLI
-    class WorkspaceTrust
+    module WorkspaceTrust
       TRUSTED_WORKSPACES_KEY = Rubik::Config::WorkspaceTrustStore::TRUSTED_WORKSPACES_KEY
       TRUST_OPTION = "Trust and continue"
       EXIT_OPTION = "Exit"
@@ -80,7 +80,7 @@ module Rubik
         # file before the rename). Failure keeps the legacy best-effort chmod
         # behavior.
         def ensure_owner_only_store!(path)
-          FileUtils.touch(path) unless File.exist?(path)
+          File.open(path, File::CREAT | File::WRONLY, 0o600, &:close)
           File.chmod(0o600, path)
         rescue SystemCallError
           nil

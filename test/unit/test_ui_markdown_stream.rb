@@ -239,4 +239,29 @@ class TestUIMarkdownStream < Minitest::Test
     stream.push("tail**\n") { |seg| out << seg }
     assert_includes out.last, "\e[1m"
   end
+
+  def test_push_scans_multi_line_chunk_with_trailing_partial_tail
+    stream = Rubik::UI::MarkdownStream.new(color_theme, enabled: false)
+    out = []
+    stream.push("alpha\nbeta\ngamma\ndel") { |seg| out << seg }
+    assert_equal ["alpha\n", "beta\n", "gamma\n"], out
+
+    stream.push("ta\n") { |seg| out << seg }
+    stream.finish { |seg| out << seg }
+    assert_equal ["alpha\n", "beta\n", "gamma\n", "delta\n"], out
+  end
+
+  def test_push_consumes_yielded_prefix_even_if_block_raises
+    stream = Rubik::UI::MarkdownStream.new(color_theme, enabled: false)
+    out = []
+    assert_raises(RuntimeError) do
+      stream.push("first\nsecond\nthird") do |seg|
+        out << seg
+        raise "stop after first"
+      end
+    end
+
+    stream.finish { |seg| out << seg }
+    assert_equal ["first\n", "second\nthird\n"], out
+  end
 end

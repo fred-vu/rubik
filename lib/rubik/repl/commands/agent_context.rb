@@ -220,6 +220,13 @@ module Rubik
           ctx.out.puts "\n#{guidance}"
         end
 
+        STEP_TARGETS = {
+          "default" => { key: "agent.max_steps", label: "Agent default max steps" }.freeze,
+          "goal" => { key: "agent.goal_max_steps", label: "Goal mode max steps" }.freeze,
+          "plan" => { key: "agent.plan_max_steps", label: "Plan mode max steps" }.freeze
+        }.freeze
+        private_constant :STEP_TARGETS
+
         private_class_method def self.register_steps_command(shell)
           shell.register_command("steps", description: "Manage or view agentic step budget (default|goal|plan|<n>|status)",
                                           usage: USAGE_STEPS, audience: :both) do |args, ctx|
@@ -241,74 +248,68 @@ module Rubik
             end
 
             if clean_args.empty? || keyword == "status"
-              cur_max = Rubik::Config.get(ctx.config, "agent.max_steps", 40)
-              goal_max = Rubik::Config.get(ctx.config, "agent.goal_max_steps", 100)
-              plan_max = Rubik::Config.get(ctx.config, "agent.plan_max_steps", 15)
-              warn_r = Rubik::Config.get(ctx.config, "agent.warn_at_ratio", 0.75)
-              ask_c = Rubik::Config.get(ctx.config, "agent.ask_continue_on_limit", true)
-
-              ctx.out.puts "=== Agentic Step Budget Configuration ==="
-              ctx.out.puts "  • Default Task Max Steps : #{cur_max}"
-              ctx.out.puts "  • Goal Mode Max Steps    : #{goal_max}"
-              ctx.out.puts "  • Plan Mode Max Steps    : #{plan_max}"
-              ctx.out.puts "  • Warning Threshold      : #{(warn_r.to_f * 100).to_i}% (step #{(cur_max.to_i * warn_r.to_f).ceil})"
-              ctx.out.puts "  • Ask Continue on Limit  : #{ask_c}"
-            elsif keyword == "default"
-              # Issue #761: bare `to_i` truncated "1e9" to 1 and silently
-              # mis-set the budget — only a plain digit string is accepted.
-              num = Base.parse_context_limit(clean_args[1]) || 0
-              if num <= 0
-                ctx.out.puts "Usage: !steps default <number> [--project|--global]"
-              else
-                res = ctx.config.set("agent.max_steps", num, persist: scope)
-                next if Base.report_persist_failure(ctx, res, scope)
-
-                ctx.out.puts "Agent default max steps set to #{num} [#{Base.scope_label(scope)}]."
-              end
-            elsif keyword == "goal"
-              num = Base.parse_context_limit(clean_args[1]) || 0
-              if num <= 0
-                ctx.out.puts "Usage: !steps goal <number> [--project|--global]"
-              else
-                res = ctx.config.set("agent.goal_max_steps", num, persist: scope)
-                next if Base.report_persist_failure(ctx, res, scope)
-
-                ctx.out.puts "Goal mode max steps set to #{num} [#{Base.scope_label(scope)}]."
-              end
-            elsif keyword == "plan"
-              num = Base.parse_context_limit(clean_args[1]) || 0
-              if num <= 0
-                ctx.out.puts "Usage: !steps plan <number> [--project|--global]"
-              else
-                res = ctx.config.set("agent.plan_max_steps", num, persist: scope)
-                next if Base.report_persist_failure(ctx, res, scope)
-
-                ctx.out.puts "Plan mode max steps set to #{num} [#{Base.scope_label(scope)}]."
-              end
+              render_steps_status(ctx)
+            elsif STEP_TARGETS.key?(keyword)
+              apply_named_step_target(keyword, clean_args[1], scope, ctx)
             elsif (num = Base.parse_context_limit(clean_args.first))
-              # Issue #984: bare-number form through the shared helper
-              # (Unicode trim, invalid -> nil -> usage) instead of a
-              # hand-rolled match?/to_i that missed NBSP padding and
-              # raised ArgumentError on invalid UTF-8.
-              res = ctx.config.set("agent.max_steps", num, persist: scope)
-              next if Base.report_persist_failure(ctx, res, scope)
-
-              ctx.out.puts "Agent default max steps set to #{num} [#{Base.scope_label(scope)}]."
-              live = ctx.active_loop
-              if live.nil?
-                ctx.out.puts "No agent loop is currently running; the new default applies from the next turn."
-              elsif live.max_steps < num
-                was = live.max_steps
-                live.extend_budget(num - was)
-                ctx.out.puts "Live budget extended to #{num} (was #{was}) — the running loop continues with " \
-                             "the higher budget."
-              else
-                ctx.out.puts "Running loop budget (#{live.max_steps}) is already >= #{num}; " \
-                             "live budget unchanged, new default applies from the next turn."
-              end
+              apply_bare_step_target(num, scope, ctx)
             else
               ctx.out.puts USAGE_STEPS
             end
+          end
+        end
+
+        private_class_method def self.render_steps_status(ctx)
+          cur_max = Rubik::Config.get(ctx.config, "agent.max_steps", 40)
+          goal_max = Rubik::Config.get(ctx.config, "agent.goal_max_steps", 100)
+          plan_max = Rubik::Config.get(ctx.config, "agent.plan_max_steps", 15)
+          warn_r = Rubik::Config.get(ctx.config, "agent.warn_at_ratio", 0.75)
+          ask_c = Rubik::Config.get(ctx.config, "agent.ask_continue_on_limit", true)
+
+          ctx.out.puts "=== Agentic Step Budget Configuration ==="
+          ctx.out.puts "  • Default Task Max Steps : #{cur_max}"
+          ctx.out.puts "  • Goal Mode Max Steps    : #{goal_max}"
+          ctx.out.puts "  • Plan Mode Max Steps    : #{plan_max}"
+          ctx.out.puts "  • Warning Threshold      : #{(warn_r.to_f * 100).to_i}% (step #{(cur_max.to_i * warn_r.to_f).ceil})"
+          ctx.out.puts "  • Ask Continue on Limit  : #{ask_c}"
+        end
+
+        private_class_method def self.apply_named_step_target(keyword, raw_value, scope, ctx)
+          # Issue #761: bare `to_i` truncated "1e9" to 1 and silently
+          # mis-set the budget — only a plain digit string is accepted.
+          num = Base.parse_context_limit(raw_value) || 0
+          if num <= 0
+            ctx.out.puts "Usage: !steps #{keyword} <number> [--project|--global]"
+            return
+          end
+
+          target = STEP_TARGETS.fetch(keyword)
+          res = ctx.config.set(target[:key], num, persist: scope)
+          return if Base.report_persist_failure(ctx, res, scope)
+
+          ctx.out.puts "#{target[:label]} set to #{num} [#{Base.scope_label(scope)}]."
+        end
+
+        private_class_method def self.apply_bare_step_target(num, scope, ctx)
+          # Issue #984: bare-number form through the shared helper
+          # (Unicode trim, invalid -> nil -> usage) instead of a
+          # hand-rolled match?/to_i that missed NBSP padding and
+          # raised ArgumentError on invalid UTF-8.
+          res = ctx.config.set("agent.max_steps", num, persist: scope)
+          return if Base.report_persist_failure(ctx, res, scope)
+
+          ctx.out.puts "Agent default max steps set to #{num} [#{Base.scope_label(scope)}]."
+          live = ctx.active_loop
+          if live.nil?
+            ctx.out.puts "No agent loop is currently running; the new default applies from the next turn."
+          elsif live.max_steps < num
+            was = live.max_steps
+            live.extend_budget(num - was)
+            ctx.out.puts "Live budget extended to #{num} (was #{was}) — the running loop continues with " \
+                         "the higher budget."
+          else
+            ctx.out.puts "Running loop budget (#{live.max_steps}) is already >= #{num}; " \
+                         "live budget unchanged, new default applies from the next turn."
           end
         end
 

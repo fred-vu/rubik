@@ -49,8 +49,10 @@ module Rubik
         # #686: mark only an actually delivered answer, so a late error in
         # the settle tail cannot append a contradictory failed-turn row.
         @turn_outcome_recorded = true
-        @conversation_history << { role: "user", content: user_text }
-        @conversation_history << { role: "assistant", content: assistant_content.to_s }
+        with_conversation_history_lock do
+          @conversation_history << { role: "user", content: user_text }
+          @conversation_history << { role: "assistant", content: assistant_content.to_s }
+        end
         trim_conversation_window!
         # Same one policy as the input record (shell.rb): replayed turns
         # hydrate the conversation window but must not re-record events
@@ -162,11 +164,9 @@ module Rubik
         # injection (issue #557): a stale snapshot would silently drop a
         # notice appended while the trim was running. Both sides use the same
         # mutex owned by NoticeRouter; bare EmitHost doubles skip the lock.
-        @conversation_history = if respond_to?(:notice_router)
-                                  notice_router.subagent_notices_mutex.synchronize(&recompute)
-                                else
-                                  recompute.call
-                                end
+        with_conversation_history_lock do
+          @conversation_history = recompute.call
+        end
       rescue StandardError => e
         Rubik::Log.warn(:repl, "conversation trim failed (#{e.class}: #{e.message}); window may exceed token budget")
         nil
@@ -196,7 +196,7 @@ module Rubik
         end.last(max_entries)
         return false if tool_msgs.empty?
 
-        @conversation_history.concat(tool_msgs)
+        with_conversation_history_lock { @conversation_history.concat(tool_msgs) }
 
         # conversation_history artık tam tool sonuçları taşıdığından trim zorunludur.
         trim_conversation_window!
@@ -226,7 +226,9 @@ module Rubik
       def apply_staged_prune_plan!
         return if @replaying
 
-        Rubik::Storage::Vakanuvis::Orientation.inject_session_start!(@conversation_history, @runtime_manager, config: @config) if @conversation_history.empty?
+        with_conversation_history_lock do
+          Rubik::Storage::Vakanuvis::Orientation.inject_session_start!(@conversation_history, @runtime_manager, config: @config) if @conversation_history.empty?
+        end
 
         harness = Rubik::Coeffects.get(@runtime_manager&.context, Rubik::Coeffects::PRUNER)
         return unless harness
@@ -235,19 +237,16 @@ module Rubik
         # under the router's mutex (issue #557). Copy-validate-swap must hold
         # the SAME mutex or a notice appended mid-take lands in the discarded
         # array and is lost. Bare EmitHost doubles skip the lock.
-        apply = lambda do
+        new_window, receipt = with_conversation_history_lock do
           result = harness.take_applicable_plan!(@conversation_history)
           @conversation_history = result[0] if result && result[0]
           result
         end
-        new_window, receipt = if respond_to?(:notice_router)
-                                notice_router.subagent_notices_mutex.synchronize(&apply)
-                              else
-                                apply.call
-                              end
         return unless new_window
 
-        Rubik::Storage::Vakanuvis::Orientation.inject_after_compaction!(@conversation_history, @runtime_manager, config: @config)
+        with_conversation_history_lock do
+          Rubik::Storage::Vakanuvis::Orientation.inject_after_compaction!(@conversation_history, @runtime_manager, config: @config)
+        end
         line = "[Pruner] Applied staged plan: dropped #{receipt[:dropped]} unit(s), " \
                "summarized #{receipt[:summarized]} (#{receipt[:skipped_stale]} stale op(s) skipped) — " \
                "window ~#{receipt[:before_tokens]} -> ~#{receipt[:after_tokens]} tokens."
@@ -281,6 +280,14 @@ module Rubik
       end
 
       private
+
+      def with_conversation_history_lock(&)
+        if respond_to?(:notice_router)
+          notice_router.subagent_notices_mutex.synchronize(&)
+        else
+          yield
+        end
+      end
 
       def compacted_summary_row?(row)
         row.is_a?(Hash) && compacted_summary_content(row).start_with?("<compacted_summary ")

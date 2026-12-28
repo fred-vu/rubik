@@ -156,4 +156,23 @@ Task #2 completed
 Sync test notice
 ", @io.string
   end
+
+  def test_setup_factories_build_tool_registry_uses_buffer_manager_root_dir
+    host = Object.new
+    host.extend(Rubik::REPL::SetupFactories)
+    buffer_manager = Struct.new(:root_dir).new("/tmp/custom_workspace_root")
+    host.instance_variable_set(:@buffer_manager, buffer_manager)
+    host.instance_variable_set(:@context_index, nil)
+    host.instance_variable_set(:@runtime_manager, nil)
+    host.instance_variable_set(:@overlay_storage, nil)
+    host.instance_variable_set(:@lsp_manager, nil)
+    host.instance_variable_set(:@config, nil)
+
+    captured_kwargs = nil
+    Rubik::Tools::Registry.stub(:build_default, ->(**kwargs) { captured_kwargs = kwargs }) do
+      host.build_tool_registry
+    end
+
+    assert_equal "/tmp/custom_workspace_root", captured_kwargs[:root_dir]
+  end
 end

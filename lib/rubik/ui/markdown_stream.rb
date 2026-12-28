@@ -49,11 +49,17 @@ module Rubik
         return if delta.nil? || delta.empty?
 
         @pending << delta
-        while (idx = @pending.index("\n"))
-          line = @pending.slice!(0..idx)
-          next if suppress_leading_blank?(line)
+        pos = 0
+        begin
+          while (idx = @pending.index("\n", pos))
+            line = @pending[pos..idx]
+            pos = idx + 1
+            next if suppress_leading_blank?(line)
 
-          yield render_segment(line)
+            yield render_segment(line)
+          end
+        ensure
+          @pending.slice!(0, pos) if pos.positive?
         end
         return unless @pending.bytesize >= MAX_PENDING_BYTES
 
