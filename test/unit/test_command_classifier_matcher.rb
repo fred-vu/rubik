@@ -25,6 +25,26 @@ class TestCommandClassifierMatcher < Minitest::Test
     assert_equal ["needle", "file.txt"], res.positionals
   end
 
+  def test_partial_short_option_cluster_is_unknown_in_strict_mode
+    invocation = Rubik::Security::Classifier::CommandInvocation.new(argv: ["command", "-vz", "ls"])
+    res = Matcher.match_command(invocation, @db)
+
+    assert_equal ["-vz"], res.remaining_options
+    assert_equal ["-vz"], res.options
+    assert_equal ["ls"], res.positionals
+    assert_equal :unknown, res.classification
+    assert_equal :high, res.risk
+  end
+
+  def test_known_short_option_cluster_preserves_both_flags
+    invocation = Rubik::Security::Classifier::CommandInvocation.new(argv: ["command", "-vp", "ls"])
+    res = Matcher.match_command(invocation, @db)
+
+    assert_nil res.remaining_options
+    assert_equal ["-v", "-p"], res.options
+    assert_equal :readonly, res.classification
+  end
+
   def test_matches_git_status_as_readonly
     res = match("git status")
     assert_equal :readonly, res.classification

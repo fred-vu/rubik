@@ -122,13 +122,13 @@ module Rubik
               all_known, p_flags, p_overrides, p_risk_overrides, next_i = parse_combined(
                 token, options, argv, idx, state[:directories]
               )
-              if all_known
-                state[:known] << token
-                state[:present_flags].concat(p_flags)
-                state[:overrides].concat(p_overrides)
-                state[:risk_overrides].concat(p_risk_overrides)
-                return next_i
-              end
+              return nil unless all_known
+
+              state[:known] << token
+              state[:present_flags].concat(p_flags)
+              state[:overrides].concat(p_overrides)
+              state[:risk_overrides].concat(p_risk_overrides)
+              return next_i
             end
 
             handle_exact_option(token, argv, idx, opt_def, state, flag_key: short_flag)
