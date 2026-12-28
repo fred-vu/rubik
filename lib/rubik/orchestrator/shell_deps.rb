@@ -20,7 +20,7 @@ module Rubik
     #   `continue_loop` afterwards.
     class ShellDeps
       # Read surface: symbols collaborators consume from Loop at call time.
-      SURFACE = [
+      SURFACE = Set[
         :history, :activity, :config, :shell, :buffer_manager, :lsp_manager,
         :tool_registry, :provider, :budget_manager, :on_step,
         :step_count, :max_steps, :warn_at_ratio, :context_limit, :max_output_tokens,

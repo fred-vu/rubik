@@ -115,42 +115,23 @@ module Rubik
           # Retained completed-run results (issue #122): session-scoped,
           # redacted, paginated — see ResultArchive.
           @result_archive = Rubik::Transcript::ResultArchive.new(config: @config)
-          # Arms the reaper thread ONLY when auto-resume is configured on
-          # (subagents.auto_resume_after > 0; default 0 = today's contract).
           @auto_resume_thread = nil
-          start_auto_resume_reaper!
+          @wake_subscriptions = []
 
-          # The disposable guard precedes the subscribe block: a root context
-          # that cannot hold the inverse never accumulates unpaired wake
-          # subscriptions (effects pair with their inverses at application).
+          # Disposable guard precedes subscriptions & reaper so unpaired effects cannot leak.
           return unless @root_context.respond_to?(:register_disposable)
 
-          if @event_bus.respond_to?(:subscribe)
-            # A run parking in :budget_exhausted frees its concurrency slot
-            # without a completion/kill/redeploy sweep (#751): sweep the queue
-            # here or slot-blocked specs stall until an unrelated settle or the
-            # parked TTL. (:waiting_budget still holds its slot — the state on
-            # this payload is the freed one.)
-            completed_wake = @event_bus.subscribe(Notices::COMPLETED_EVENT) do |payload|
-              release_ready! if payload.is_a?(Hash) && payload[:state] == :budget_exhausted
-              notify_wait!
+          begin
+            subscribe_wake_listeners! if @event_bus.respond_to?(:subscribe)
+            start_auto_resume_reaper!
+            @root_context.register_disposable do
+              unsubscribe_wake_listeners!
+              shutdown_all
             end
-            @wake_subscriptions = [
-              [Notices::ERROR_PAUSED_EVENT, @event_bus.subscribe(Notices::ERROR_PAUSED_EVENT) { notify_wait! }],
-              [Notices::BUDGET_EXHAUSTED_EVENT, @event_bus.subscribe(Notices::BUDGET_EXHAUSTED_EVENT) { notify_wait! }],
-              [Notices::COMPLETED_EVENT, completed_wake]
-            ]
-            if defined?(Notices::QUESTION_EVENT)
-              @wake_subscriptions << [Notices::QUESTION_EVENT,
-                                      @event_bus.subscribe(Notices::QUESTION_EVENT) { notify_wait! }]
-            end
-          end
-
-          # Register inverse in root context (maestro hook): drop the wake
-          # subscriptions and then unwind the subagent instances (LIFO).
-          @root_context.register_disposable do
-            @event_bus.unsubscribe(*@wake_subscriptions.shift) while @wake_subscriptions&.any?
-            shutdown_all
+          rescue StandardError
+            unsubscribe_wake_listeners!
+            stop_auto_resume_reaper!
+            raise
           end
         end
 
@@ -339,6 +320,28 @@ module Rubik
         def absorb_storage
           store = storage_store
           store && Rubik::Storage::Layout.absorb_artifacts?(@config, legacy: @config.nil?) ? store : nil
+        end
+
+        def subscribe_wake_listeners!
+          # Parking in :budget_exhausted frees a concurrency slot (#751).
+          @wake_subscriptions << [Notices::COMPLETED_EVENT, @event_bus.subscribe(Notices::COMPLETED_EVENT) do |payload|
+            release_ready! if payload.is_a?(Hash) && payload[:state] == :budget_exhausted
+            notify_wait!
+          end]
+          events = [Notices::ERROR_PAUSED_EVENT, Notices::BUDGET_EXHAUSTED_EVENT]
+          events << Notices::QUESTION_EVENT if defined?(Notices::QUESTION_EVENT)
+          events.each { |ev| @wake_subscriptions << [ev, @event_bus.subscribe(ev) { notify_wait! }] }
+        end
+
+        def unsubscribe_wake_listeners!
+          while @wake_subscriptions&.any?
+            pair = @wake_subscriptions.shift
+            begin
+              @event_bus.unsubscribe(*pair)
+            rescue StandardError => e
+              Rubik::Log.warn(:subagent, "[Supervisor] failed to unsubscribe #{pair[0]}: #{e.class}: #{e.message}")
+            end
+          end
         end
       end
     end

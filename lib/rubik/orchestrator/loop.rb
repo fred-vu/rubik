@@ -21,10 +21,13 @@ require_relative "turn_executor/user_channel"
 require_relative "tool_call_id"
 require_relative "subagent/notices"
 require_relative "cancelled_error"
+require_relative "loop_prompt_sync"
 
 module Rubik
   module Orchestrator
     class Loop
+      include LoopPromptSync
+
       attr_accessor :history, :invalid_tool_count, :last_turn_streamed, :context_warning_emitted, :loop_context
       attr_reader :max_steps, :step_count, :model, :total_tokens, :warn_at_ratio, :runtime_manager, :context_limit, :max_output_tokens, :config
       # Collaborator-facing state (Plan 54 D-5): loop state stays on Loop; collaborators reach it via these accessors.
@@ -287,61 +290,6 @@ module Rubik
         goal ? :goal : :default
       end
 
-      # run() ile resume_from'un paylaşımlı prompt-view üretimi (candidate 2
-      # Phase 2 sözleşmesi): orchestrator coeffect'leri çözer, prompt
-      # katmanı yalnız render eder. run()'ın eski satır içi gövdesi birebir.
-      def render_system_prompt(mode:, plan_only:, extra_context:)
-        services = Rubik::Prompt::Services.from_shell(@shell,
-                                                      skills_index: Rubik::Coeffects.get(@runtime_manager&.context, Rubik::Coeffects::SKILL_MANAGER)&.prompt_index,
-                                                      type_registry: resolve_type_registry,
-                                                      ast_graph: Rubik::Coeffects.get(@runtime_manager&.context, Rubik::Coeffects::AST_GRAPH),
-                                                      context_limit: @context_limit,
-                                                      max_output_tokens: @max_output_tokens,
-                                                      root_dir: @root_dir,
-                                                      extra_context: extra_context)
-        Rubik::Prompt::ContextBuilder.build_system_prompt(
-          mode: mode, tool_schemas: plan_only ? [] : @tool_registry.schemas,
-          native_tools: !plan_only, services: services
-        )
-      end
-
-      # Fingerprint of the environment factors affecting the rendered system
-      # prompt — avoids regeneration (keeps prompt caching) while unchanged.
-      def prompt_state_fingerprint(plan_only: false)
-        tools = plan_only ? [] : (@tool_registry&.schemas&.map { |s| s[:name] || s["name"] } || [])
-        skills = Rubik::Coeffects.get(@runtime_manager&.context, Rubik::Coeffects::SKILL_MANAGER)&.prompt_index
-        subagents = resolve_type_registry.list.map { |t| t.respond_to?(:name) ? t.name : t.to_s } if resolve_type_registry.respond_to?(:list)
-        dirty = @buffer_manager.dirty_files if @buffer_manager.respond_to?(:dirty_files)
-        dirty = dirty.is_a?(Hash) ? dirty.keys : Array(dirty)
-        lsp_diags = @lsp_manager.respond_to?(:all_diagnostics) ? @lsp_manager.all_diagnostics.size : 0
-        ast_fp = nil
-        begin
-          graph = Rubik::Coeffects.get(@runtime_manager&.context, Rubik::Coeffects::AST_GRAPH)
-          if graph
-            status = graph.respond_to?(:warmup_status) ? graph.warmup_status : nil
-            state = status.is_a?(Hash) ? (status[:state] || status["state"]) : nil
-            ast_fp = state ? state.to_s : "present"
-          end
-        rescue StandardError => e
-          Rubik::Log.warn(:orchestrator, "AST status fingerprint failed (#{e.class}: #{e.message}); treating AST state as unchanged")
-          ast_fp = nil
-        end
-        [tools, skills, subagents, dirty, lsp_diags, ast_fp].hash
-      end
-
-      # Updates @history[0] in-place when tools, skills, subagents, dirty files
-      # or LSP change mid-execution; keeps the prompt cache intact on no-change.
-      def refresh_system_prompt_if_needed!(mode:, plan_only:, extra_context: nil)
-        return unless @history&.first && Rubik::Text::ConversationRows.role_of(@history.first) == "system"
-        return if (current_fp = prompt_state_fingerprint(plan_only: plan_only)) == @last_prompt_fingerprint
-
-        extra = extra_context || @initial_context
-        @history.first[Rubik::Text::ConversationRows.content_key_of(@history.first)] = render_system_prompt(mode: mode, plan_only: plan_only, extra_context: extra)
-        @last_prompt_fingerprint = current_fp
-      rescue StandardError => e
-        Rubik::Log.warn(:orchestrator, "system prompt refresh failed (#{e.class}: #{e.message}); keeping previous system prompt")
-      end
-
       # continue_loop'un opts sözleşmesinin aynısı: model override'ı yok.
       def resume_request_opts(plan_only: @plan_only)
         target_model = @active_model || @model
@@ -372,20 +320,6 @@ module Rubik
       # untouched.
       def provider_registry_key = provider_resolver.registry_key
       def provider_llm_config(key, default) = provider_resolver.llm_config(key, default)
-
-      # provider_resolver is an attr_reader above. Config is held by
-      # reference, so knob updates remain visible on every fetch.
-      def resolve_type_registry
-        if @runtime_manager&.context.respond_to?(:get)
-          sup = Rubik::Coeffects.get(@runtime_manager.context, Rubik::Coeffects::SUBAGENT_SUPERVISOR)
-          return sup.type_registry if sup&.type_registry
-        end
-
-        Rubik::Orchestrator::Subagent::TypeRegistry.new if @tool_registry&.get("invoke_subagent") && defined?(Rubik::Orchestrator::Subagent::TypeRegistry)
-      rescue StandardError => e
-        Rubik::Platform.debug_warn("type registry resolution failed (#{e.class}: #{e.message}); subagent typing degraded")
-        nil
-      end
 
       def execute_steps(opts:, plan_only: false)
         opts[:prompt_caching] = false if safe_config("llm.prompt_caching", "auto").to_s == "off" # #810 item 5: prompt-cache toggle

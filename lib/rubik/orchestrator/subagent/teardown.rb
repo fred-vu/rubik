@@ -40,6 +40,8 @@ module Rubik
 
         def kill(cleanup: true, wait_for_lock: true)
           announce = false
+          run_seq = nil
+          worker_thread = nil
           if wait_for_lock
             @monitor.enter
           else
@@ -56,6 +58,8 @@ module Rubik
             @cancelled_by_operator ||= announce
             transition!(:canceling)
             @ended_at = Time.now
+            run_seq = @run_seq
+            worker_thread = @thread
             @budget_cond.broadcast
             @error_cond.broadcast
             # A questioner waiting on the answer cond must observe the state
@@ -73,37 +77,46 @@ module Rubik
             Notices.emit(@event_bus, Notices::COMPLETED_EVENT,
                          { id: @id, role: @role, state: :cancelled, max_steps: @budget.max_steps })
           end
-          @journal&.record_cancelled(run: @run_seq, reason: "kill requested by maestro")
+          @journal&.record_cancelled(run: run_seq, reason: "kill requested by maestro")
 
-          begin; @thread&.kill if @thread&.alive?; rescue StandardError; nil; end
+          begin; worker_thread&.kill if worker_thread&.alive?; rescue StandardError; nil; end
 
-          self.cleanup if cleanup || !@thread&.alive?
+          self.cleanup if cleanup || !worker_thread&.alive?
           true
         end
 
         def cleanup
-          @monitor.synchronize do
+          already_disposed = @monitor.synchronize do
             return if disposed?
 
             @budget_cond.broadcast
             @error_cond.broadcast
-            cleanup_context
-            transition!(:disposed)
+            false
+          end
+          return if already_disposed
+
+          cleanup_context
+          @monitor.synchronize do
+            transition!(:disposed) unless disposed?
           end
         end
 
         # Idempotent under monitor: check-and-set of @context_cleaned_up
-        # (ensure block vs kill cleanup race).
+        # (ensure block vs kill cleanup race), running context disposal outside
+        # the monitor to avoid AB-BA lock-order deadlocks with disposal inverses.
         def cleanup_context
-          @monitor.synchronize do
+          should_dispose = @monitor.synchronize do
             return if @context_cleaned_up
 
             @context_cleaned_up = true
-            begin
-              @context&.dispose unless @context&.disposed?
-            rescue StandardError => e
-              @last_error ||= "#{e.class}: #{e.message}"
-            end
+            true
+          end
+          return unless should_dispose
+
+          begin
+            @context&.dispose unless @context&.disposed?
+          rescue StandardError => e
+            @monitor.synchronize { @last_error ||= "#{e.class}: #{e.message}" }
           end
         end
       end

@@ -42,7 +42,7 @@ module Rubik
         # aç/kapa mümkün). Rubik::Config.get gerçek Config'in
         # dotted fetch'ini ve düz Hash'in nested (dig) şeklini tek evde
         # çözer.
-        cfg = @deps.shell&.config
+        cfg = @deps.config
         raw = Rubik::Config.get(cfg, "subagents.maestro_gate", nil)
         raw != false
       end

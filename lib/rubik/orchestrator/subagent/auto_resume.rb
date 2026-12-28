@@ -68,42 +68,56 @@ module Rubik
 
         # Single reaper thread owned by the supervisor. Armed at construction
         # only when auto-resume is configured on (default 0 = no thread at
-        # all, so a runtime config flip needs the next supervisor). Sleep
-        # runs in small increments against a stop flag so shutdown_all never
-        # waits more than one increment.
+        # all, so a runtime config flip needs the next supervisor). Waits on
+        # a ConditionVariable so shutdown_all wakes it immediately.
         def start_auto_resume_reaper!
-          @sweep_stop = false
           after = Rubik::Config.get(@config, "subagents.auto_resume_after", 0).to_f
           max_resumes = Rubik::Config.get(@config, "subagents.max_auto_resumes", 3).to_i
-          return unless after.positive? && max_resumes.positive?
+          @monitor.synchronize do
+            @sweep_stop = false
+            @sweep_cond ||= @monitor.new_cond
+            return unless after.positive? && max_resumes.positive?
 
-          @auto_resume_thread = Thread.new do
-            until @sweep_stop
-              sleep_reaper_tick
-              auto_resume_sweep unless @sweep_stop
-            end
+            @auto_resume_thread = Thread.new { run_auto_resume_reaper }
+            @auto_resume_thread.name = "rubik-subagent-auto-resume"
           end
-          @auto_resume_thread.name = "rubik-subagent-auto-resume"
         end
 
         def stop_auto_resume_reaper!
           thread = @monitor.synchronize do
             @sweep_stop = true
+            @sweep_cond&.broadcast
             @auto_resume_thread
           end
           return unless thread
 
           thread.join(SWEEP_TICK_SECONDS * 2)
           thread.kill if thread.alive?
-          @auto_resume_thread = nil
+          @monitor.synchronize { @auto_resume_thread = nil }
         end
 
-        def sleep_reaper_tick
-          increment = 0.2
-          elapsed = 0.0
-          while elapsed < SWEEP_TICK_SECONDS && !@sweep_stop
-            sleep(increment)
-            elapsed += increment
+        def run_auto_resume_reaper
+          loop do
+            break if wait_for_reaper_tick
+
+            begin
+              auto_resume_sweep
+            rescue StandardError => e
+              Rubik::Log.warn(:subagent, "[AutoResume] reaper sweep failed: #{e.class}: #{e.message}")
+            end
+          end
+        end
+
+        def wait_for_reaper_tick
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + SWEEP_TICK_SECONDS
+          @monitor.synchronize do
+            until @sweep_stop
+              remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+              break unless remaining.positive?
+
+              @sweep_cond.wait(remaining)
+            end
+            @sweep_stop
           end
         end
       end

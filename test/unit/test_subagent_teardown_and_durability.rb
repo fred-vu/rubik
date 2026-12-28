@@ -217,4 +217,32 @@ class TestSubagentTeardownAndDurability < Minitest::Test
     inst.send(:save_transcript!)
     assert_equal [inst.id], sup.reap_finished!(force: true)
   end
+
+  def test_cleanup_context_runs_dispose_outside_instance_monitor
+    ctx = Rubik::Runtime::Context.new
+    inst = Rubik::Orchestrator::Subagent::Instance.new(
+      id: "subagent-lock-order", parent_id: "agent-0", role: "worker", type_name: "research",
+      prompt: "task", system_prompt: "sys", context: ctx,
+      tool_registry: Rubik::Tools::Registry.new, provider: nil, root_dir: @ws_root
+    )
+    monitor_free_during_dispose = false
+    ctx.on_dispose do
+      # From another thread, acquiring inst's monitor must succeed immediately
+      # (no AB-BA deadlock while @context.dispose unwinds).
+      t = Thread.new do
+        mon = inst.instance_variable_get(:@monitor)
+        if mon.try_enter
+          mon.exit
+          true
+        else
+          false
+        end
+      end
+      monitor_free_during_dispose = t.value
+    end
+
+    inst.cleanup
+    assert monitor_free_during_dispose, "@context.dispose must execute outside @monitor to prevent AB-BA deadlocks"
+    assert_predicate inst, :disposed?
+  end
 end
