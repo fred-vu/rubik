@@ -9,7 +9,7 @@ require_relative "../../workspace_mode"
 
 module Rubik
   module Prompt
-    class ContextBuilder
+    module ContextBuilder
       module ToolingSections
         # Root prompts show every built-in plus only the newest eight active
         # session-defined profiles. Registry ownership and direct lookup are

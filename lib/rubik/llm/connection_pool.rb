@@ -110,13 +110,33 @@ module Rubik
               @pool_owners.delete(key) if @pool_owners[key].equal?(Thread.current)
             end
             lock.unlock
+            prune_idle_lock(key, lock)
           end
         end
 
         def drop(key, http)
           @pool_mutex.synchronize { @pool.delete(key) if @pool[key].equal?(http) }
+          prune_idle_lock(key)
           http.finish if http&.started?
         rescue StandardError
+          nil
+        end
+
+        # Finishes every pooled Net::HTTP session and clears pool state so
+        # runtime disposal leaves no leaked sockets or unbounded per-host maps.
+        def close_all
+          sessions = @pool_mutex.synchronize do
+            values = @pool.values
+            @pool.clear
+            values
+          end
+          @pool_locks_guard.synchronize { @pool_locks.clear }
+          @pool_owners_guard.synchronize { @pool_owners.clear }
+          sessions.each do |http|
+            http.finish if http&.started?
+          rescue StandardError
+            nil
+          end
           nil
         end
 
@@ -150,6 +170,19 @@ module Rubik
 
         def owned_by_current_thread?(key)
           @pool_owners_guard.synchronize { @pool_owners[key].equal?(Thread.current) }
+        end
+
+        def prune_idle_lock(key, expected_lock = nil)
+          @pool_locks_guard.synchronize do
+            lock = @pool_locks[key]
+            next if lock.nil?
+            next if expected_lock && !lock.equal?(expected_lock)
+            next if lock.locked?
+
+            @pool_mutex.synchronize do
+              @pool_locks.delete(key) unless @pool.key?(key)
+            end
+          end
         end
 
         def with_private_connection(uri, timeout:, open_timeout:, &block)

@@ -11,7 +11,7 @@ module Rubik
   module Text
     # Provides fast, stdlib-powered spelling suggestions and closest-subsequence
     # matching for Elm-style actionable diagnostics (Plan 56 D-1).
-    class FuzzyMatcher
+    module FuzzyMatcher
       # Returns the top candidates closest to `query` using DidYouMean::SpellChecker
       # and Levenshtein similarity ranking.
       #

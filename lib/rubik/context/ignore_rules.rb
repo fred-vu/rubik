@@ -49,7 +49,7 @@ module Rubik
       # Also hard-rejected inside ignore_file?; pruned before descending.
       # ROOT-anchored only (comps.first) to match the rg-side `!/X/**`
       # globs — a nested `src/AppData` stays indexed.
-      HARD_PRUNE_ROOTS = [".git", ".rubik", ".ua", ".turbo", ".sst", ".next", ".nuxt", "AppData"].freeze
+      HARD_PRUNE_ROOTS = Set[".git", ".rubik", ".ua", ".turbo", ".sst", ".next", ".nuxt", "AppData"].freeze
 
       attr_reader :custom_includes
 
@@ -99,6 +99,7 @@ module Rubik
         # through prune_dir?, so re-testing those globs per file is pure
         # redundancy. Exotic stems (wildcards) stay in the per-file set.
         @listed_file_regexes = compile(listed_file_patterns).freeze
+        @include_regexes = compile(@custom_includes).freeze
         freeze
       end
 
@@ -131,9 +132,9 @@ module Rubik
       # Include dialect: no include patterns means "everything is included";
       # otherwise a file must match at least one pattern.
       def include_file?(rel)
-        return true if @custom_includes.empty?
+        return true if @include_regexes.empty?
 
-        @custom_includes.any? { |pattern| pattern_match?(pattern, rel) }
+        @include_regexes.any? { |pattern| pattern_match?(pattern, rel) }
       end
 
       private

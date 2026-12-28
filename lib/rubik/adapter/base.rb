@@ -186,7 +186,7 @@ module Rubik
       def targeted_test_cmd(base_cmd, path)
         clean_path = path.to_s.tr("\\", "/")
         if base_cmd.include?("%s")
-          format(base_cmd, Shellwords.escape(clean_path))
+          base_cmd.sub("%s") { Shellwords.escape(clean_path) }
         elsif base_cmd.include?("rake test")
           "#{base_cmd} TEST=#{Shellwords.escape(clean_path)}"
         else
@@ -198,7 +198,7 @@ module Rubik
         if @custom_format_cmd && !@custom_format_cmd.strip.empty?
           validate_custom_command!(@custom_format_cmd)
           if @custom_format_cmd.include?("%s")
-            format(@custom_format_cmd, Shellwords.escape(file_path))
+            @custom_format_cmd.sub("%s") { Shellwords.escape(file_path) }
           else
             "#{@custom_format_cmd} #{Shellwords.escape(file_path)}"
           end

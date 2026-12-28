@@ -10,13 +10,10 @@ module Rubik
     class AnthropicProvider < BaseProvider
       # Pure batch response decoding seam extracted from AnthropicProvider
       # (issue #1246).
-      class ResponseBuilder
-        def initialize(estimate_tokens:, history_text:)
-          @estimate_tokens = estimate_tokens
-          @history_text = history_text
-        end
+      module ResponseBuilder
+        module_function
 
-        def build(res_json, messages)
+        def build(res_json, messages, estimate_tokens:, history_text:)
           # Issue #968: post_json returns the parsed body verbatim — a
           # non-Hash top level (Array/scalar/null) degrades to an empty
           # response instead of crashing on res_json["error"]. Parsing
@@ -39,32 +36,46 @@ module Rubik
           # Issue #960 (same family, found in validation): a scalar content
           # or junk content-block entries must degrade to no blocks instead
           # of crashing the batch turn on b["type"].
-          raw_content = root["content"]
-          content_blocks = raw_content.is_a?(Array) ? raw_content.grep(Hash) : []
-          text = content_blocks.select { |b| b["type"] == "text" }.map { |b| b["text"] }.join("\n")
+          text_parts = []
+          thought_parts = []
+          reasoning_blocks = []
+          parsed_tool_calls = []
 
-          thought_blocks = content_blocks.select { |b| b["type"] == "thinking" }.map { |b| b["thinking"] }
-          thought = thought_blocks.empty? ? nil : thought_blocks.join("\n")
-          # Issue #888: keep thinking (with signature) and redacted_thinking
-          # blocks verbatim for replay on the next tool-bearing request.
-          reasoning_blocks = content_blocks.select { |b| ["thinking", "redacted_thinking"].include?(b["type"]) }
+          if root["content"].is_a?(Array)
+            root["content"].each do |b|
+              next unless b.is_a?(Hash)
 
-          parsed_tool_calls = content_blocks.select { |b| b["type"] == "tool_use" }.map do |b|
-            {
-              # No provider id → nil (issue #885); orchestrator mints ids.
-              "id" => ToolCallId.present(b["id"]),
-              "tool" => b["name"],
-              "args" => b["input"] || {}
-            }
+              case b["type"]
+              when "text"
+                text_parts << b["text"]
+              when "thinking"
+                thought_parts << b["thinking"]
+                # Issue #888: keep thinking (with signature) and redacted_thinking
+                # blocks verbatim for replay on the next tool-bearing request.
+                reasoning_blocks << b
+              when "redacted_thinking"
+                reasoning_blocks << b
+              when "tool_use"
+                parsed_tool_calls << {
+                  # No provider id → nil (issue #885); orchestrator mints ids.
+                  "id" => ToolCallId.present(b["id"]),
+                  "tool" => b["name"],
+                  "args" => b["input"] || {}
+                }
+              end
+            end
           end
+
+          text = text_parts.join("\n")
+          thought = thought_parts.empty? ? nil : thought_parts.join("\n")
 
           usage = root["usage"].is_a?(Hash) ? root["usage"] : {}
           # Issue #923: a missing usage field estimates from content like
           # the Ollama/OpenAI-compatible dialects instead of reporting 0,
           # which silently undercounts budget accounting.
           usage_tokens = {
-            input_tokens: usage["input_tokens"] || @estimate_tokens.call(@history_text.call(messages)),
-            output_tokens: usage["output_tokens"] || @estimate_tokens.call(text)
+            input_tokens: usage["input_tokens"] || estimate_tokens.call(history_text.call(messages)),
+            output_tokens: usage["output_tokens"] || estimate_tokens.call(text)
           }
           # Prompt caching reports cached prompt tokens separately; keep them so
           # budget accounting does not undercount a cached Anthropic response.

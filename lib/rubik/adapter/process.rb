@@ -9,7 +9,7 @@ module Rubik
     # legacy result contract exactly: no :pid key, and every swallowed IO
     # error keeps its historical Log.debug(:adapter) trace via the observer
     # below (event names mirror the platform core's swallow points).
-    class ProcessRunner
+    module ProcessRunner
       ON_IO_ERROR = lambda do |event, error|
         case event
         when :stdin_close

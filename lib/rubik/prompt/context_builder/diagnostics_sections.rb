@@ -6,7 +6,7 @@ require_relative "../../path_validator"
 
 module Rubik
   module Prompt
-    class ContextBuilder
+    module ContextBuilder
       module DiagnosticsSections
         # A single server message must not crowd out the rest of the system
         # prompt (issue #697).
