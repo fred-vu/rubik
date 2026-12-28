@@ -328,4 +328,50 @@ class TestSynthesisSecurity < Minitest::Test
     assert_equal :ast_depth, error.capability
     assert_includes error.message, "AST nesting depth"
   end
+
+  def test_preflight_runs_before_host_eval_for_tool_and_command
+    # Top-level code that raises SystemExit must be caught in the subprocess
+    # preflight before host-side eval ever runs, and host-side eval must also
+    # rescue SystemExit when preflight is skipped.
+    duck_guard = Object.new
+    def duck_guard.verify_command_safety!(*) = true
+
+    tool = Rubik::Tools::SynthesizeToolTool.new(@tool_registry, @overlay_storage, duck_guard, runtime_manager: @runtime_manager)
+    cmd = Rubik::Tools::SynthesizeCommandTool.new(@shell_mock, @overlay_storage, duck_guard, runtime_manager: @runtime_manager)
+
+    capture_io do
+      res_tool = tool.execute(
+        "name" => "exit_top_level_tool",
+        "description" => "Exits at top level",
+        "code" => "exit 0; ->(args) { :ok }",
+        "test_args" => {}
+      )
+      assert_includes res_tool, "Pre-flight verification failed for tool 'exit_top_level_tool'"
+      assert_nil @tool_registry.get("exit_top_level_tool")
+
+      res_tool_no_preflight = tool.execute(
+        "name" => "exit_no_preflight_tool",
+        "description" => "Exits at top level without preflight",
+        "params_schema" => { type: "object", properties: { x: { type: "integer" } }, required: ["x"] },
+        "code" => "exit 0; ->(args) { args['x'] }"
+      )
+      assert_includes res_tool_no_preflight, "Pre-flight verification failed for tool 'exit_no_preflight_tool'"
+      assert_nil @tool_registry.get("exit_no_preflight_tool")
+
+      res_cmd = cmd.execute(
+        "name" => "exit_top_level_cmd",
+        "code" => "exit 0; ->(args) { :ok }",
+        "test_args" => {}
+      )
+      assert_includes res_cmd, "Pre-flight verification failed for command '!exit_top_level_cmd'"
+      refute @registered_commands.key?("exit_top_level_cmd")
+
+      res_cmd_no_preflight = cmd.execute(
+        "name" => "exit_no_preflight_cmd",
+        "code" => "exit 0; ->(args) { :ok }"
+      )
+      assert_includes res_cmd_no_preflight, "Syntax error in synthesized code"
+      refute @registered_commands.key?("exit_no_preflight_cmd")
+    end
+  end
 end

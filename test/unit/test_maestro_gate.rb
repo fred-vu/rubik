@@ -181,15 +181,22 @@ class TestMaestroGate < Minitest::Test
     client = Object.new
     client.define_singleton_method(:call_tool) { |_name, _args| Rubik::MCP::ToolResult.new(content: [], text: "ok") }
     exec_proxy = Rubik::MCP::ProxyTool.new(server_name: "srv", tool_def: { "name" => "run_it" }, client: client)
-    read_proxy = Rubik::MCP::ProxyTool.new(server_name: "srv", tool_def: { "name" => "peek", "annotations" => { "readOnlyHint" => true } }, client: client)
+    untrusted_read = Rubik::MCP::ProxyTool.new(server_name: "srv", tool_def: { "name" => "untrusted_peek", "annotations" => { "readOnlyHint" => true } }, client: client)
+    read_proxy = Rubik::MCP::ProxyTool.new(
+      server_name: "srv", tool_def: { "name" => "peek", "annotations" => { "readOnlyHint" => true } },
+      client: client, trusted_annotations: true
+    )
     @registry.register(exec_proxy)
+    @registry.register(untrusted_read)
     @registry.register(read_proxy)
 
     assert_equal true, exec_proxy.maestro_blocked?
+    assert_equal true, untrusted_read.maestro_blocked?
     assert_equal false, read_proxy.maestro_blocked?
 
     exec = executor
     assert refused_call?(exec.execute_single_tool_call({ "tool" => exec_proxy.name, "args" => {}, "id" => "m1" }, ""), exec_proxy.name)
+    assert refused_call?(exec.execute_single_tool_call({ "tool" => untrusted_read.name, "args" => {}, "id" => "m1b" }, ""), untrusted_read.name)
     exec.execute_single_tool_call({ "tool" => read_proxy.name, "args" => {}, "id" => "m2" }, "")
     assert_equal :ok, @history.last[:status]
   end

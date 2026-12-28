@@ -37,6 +37,7 @@ module Rubik
       end
 
       WRITE_TIMEOUT = MessageWriter::WRITE_TIMEOUT
+      WAIT_JOIN_TIMEOUT = 2.0
       MAX_FRAME_SIZE = ReadFramer::MAX_FRAME_SIZE
       BODY_READ_TIMEOUT = ReadFramer::BODY_READ_TIMEOUT
       HEADER_READ_TIMEOUT = ReadFramer::HEADER_READ_TIMEOUT
@@ -147,7 +148,6 @@ module Rubik
         @running = false
         @crashed = false
         @reader_alive = false
-        # Drain first: its thread may be blocked in gets on @stderr.
         @stderr_drain&.stop
         @stderr_drain = nil
         begin
@@ -157,25 +157,31 @@ module Rubik
         end
 
         [@stdin, @stdout, @stderr].each do |io|
-          io.close
+          io&.close
         rescue StandardError
           nil
         end
+        @stdin = @stdout = @stderr = nil
 
         begin
           @reader_thr&.join(0.5)
-          @reader_thr = nil
         rescue StandardError
           nil
         end
-        return unless @wait_thr&.alive?
+        @reader_thr = nil
 
-        Rubik::Platform.kill_tree(@wait_thr.pid, identity: @server_identity)
-        begin
-          @wait_thr.join
-        rescue StandardError
-          nil
-        end
+        wait_thr = @wait_thr
+        identity = @server_identity
+        @wait_thr = nil
+        @server_identity = nil
+        return unless wait_thr&.alive?
+
+        Rubik::Platform.kill_tree(wait_thr.pid, identity: identity)
+        return unless wait_thr.join(WAIT_JOIN_TIMEOUT).nil?
+
+        Rubik::Log.warn(:lsp, "LSP server pid #{wait_thr.pid} did not exit within #{WAIT_JOIN_TIMEOUT}s after kill_tree")
+      rescue StandardError
+        nil
       end
 
       def send_request(method, params, timeout: 5)

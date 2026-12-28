@@ -300,4 +300,111 @@ class TestLSPTransport < Minitest::Test
       /duplicate Content-Length header/
     )
   end
+
+  def test_oversized_header_line_fails_reader
+    huge_header = "X-Pad: #{'a' * (Rubik::LSP::Transport::ReadFramer::MAX_HEADER_LINE_BYTES + 16)}\r\n\r\n"
+    assert_reader_failed_for_frame(huge_header, /header line exceeded/)
+
+    failures = []
+    framer = Rubik::LSP::Transport::ReadFramer.new(
+      stdout: -> { StringIO.new(huge_header) },
+      on_failure: ->(msg) { failures << msg },
+      reader_failed: -> { !failures.empty? }
+    )
+    assert_nil framer.read_frame
+    assert_match(/header line exceeded/, failures.first)
+  end
+
+  def test_excessive_header_count_fails_reader
+    headers = (1..(Rubik::LSP::Transport::ReadFramer::MAX_HEADER_COUNT + 2)).map { |i| "X-H-#{i}: 1\r\n" }.join
+    assert_reader_failed_for_frame("#{headers}\r\n", /too many headers/)
+  end
+
+  def test_shutdown_clears_handles_and_bounds_wait_join
+    stub_waiter = Object.new
+    join_args = []
+    stub_waiter.define_singleton_method(:alive?) { true }
+    stub_waiter.define_singleton_method(:pid) { 999_999 }
+    stub_waiter.define_singleton_method(:join) do |timeout = nil|
+      join_args << timeout
+      nil
+    end
+
+    @transport.instance_variable_set(:@wait_thr, stub_waiter)
+    @transport.instance_variable_set(:@stdin, StringIO.new)
+    @transport.instance_variable_set(:@stdout, StringIO.new)
+    @transport.instance_variable_set(:@stderr, StringIO.new)
+
+    logged = []
+    Rubik::Platform.stub(:kill_tree, nil) do
+      Rubik::Log.stub(:warn, ->(sub, msg) { logged << [sub, msg] }) do
+        @transport.shutdown
+      end
+    end
+
+    assert_equal [Rubik::LSP::Transport::WAIT_JOIN_TIMEOUT], join_args
+    assert_nil @transport.instance_variable_get(:@wait_thr)
+    assert_nil @transport.instance_variable_get(:@stdin)
+    assert_nil @transport.instance_variable_get(:@stdout)
+    assert_nil @transport.instance_variable_get(:@stderr)
+    assert(logged.any? { |sub, msg| sub == :lsp && msg.include?("did not exit") })
+  end
+
+  def test_repair_probe_spawns_with_credential_free_env
+    dir = Dir.mktmpdir("rubik_probe_env")
+    ctx = Rubik::Runtime::Context.new
+    captured_env = nil
+    orig_spawn = Process.method(:spawn)
+    fake_spawn = lambda do |env, *_argv, **_opts|
+      captured_env = env
+      orig_spawn.call(RbConfig.ruby, "-e", "exit 0")
+    end
+
+    probe = Rubik::LSP::RepairProbe.new(root_dir: dir)
+    env_snap = snapshot_env("OPENAI_API_KEY")
+    ENV["OPENAI_API_KEY"] = "sk-probe-secret-test"
+    begin
+      Process.stub(:spawn, fake_spawn) do
+        ok, _diag = probe.verify("command", "ruby", RbConfig.ruby, ctx, probe_args: ["--version"])
+        assert ok
+      end
+      assert_kind_of Hash, captured_env
+      assert_nil captured_env["OPENAI_API_KEY"], "RepairProbe must strip host credentials before spawning"
+    ensure
+      ctx.dispose
+      restore_env(env_snap)
+      remove_temp_dir(dir)
+    end
+  end
+
+  def test_diagnostics_reset_pull_state_terminates_live_pull_threads
+    doc_mutex = Mutex.new
+    store = Rubik::LSP::DocumentStore.new(Mutex.new, ConditionVariable.new)
+    started = Queue.new
+    blocking_transport = Object.new
+    blocking_transport.define_singleton_method(:send_request) do |_method, _params, timeout: 5|
+      started << true
+      sleep(timeout)
+      nil
+    end
+
+    diagnostics = Rubik::LSP::Diagnostics.new(
+      document_store: store,
+      document_mutex: doc_mutex,
+      transport: blocking_transport,
+      alive: -> { true },
+      normalize_path: ->(p) { p },
+      document_uri: ->(p) { "file://#{p}" }
+    )
+
+    assert diagnostics.send_pull_diagnostics_unlocked("/tmp/a.rb", 1)
+    started.pop
+    tracked = diagnostics.instance_variable_get(:@pull_threads).to_a
+    assert_equal 1, tracked.size
+    assert tracked.first.alive?
+
+    diagnostics.reset_pull_state!
+    refute tracked.first.alive?, "reset_pull_state! must kill and join live pull threads"
+    assert_empty diagnostics.instance_variable_get(:@pull_threads)
+  end
 end

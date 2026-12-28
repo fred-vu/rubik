@@ -59,24 +59,50 @@ module Rubik
         return ToolOutput.error("Invalid scope '#{scope}' — must be session, project or global.") unless [:session, :project, :global].include?(scope)
         return ToolOutput.error("Handler code cannot be empty") if code.empty?
 
-        previous_meta = nil
-        if @shell
-          previous_meta = @shell.commands[name]
-          return ToolOutput.error("Cannot overwrite reserved built-in command '!#{name}'") if previous_meta && !previous_meta[:custom]
+        previous_meta = @shell&.commands&.[](name)
+        return ToolOutput.error("Cannot overwrite reserved built-in command '!#{name}'") if previous_meta && !previous_meta[:custom]
+
+        gate_error = verify_security_gate(code, "Synthesized command code")
+        return gate_error if gate_error
+
+        proc_handler = compile_and_verify_command(name, code, test_args)
+        return proc_handler if proc_handler.is_a?(ToolOutput)
+
+        if [:project, :global].include?(scope)
+          save_res = @overlay_storage.save_command(name, code, scope: scope, description: description)
+          return ToolOutput.error("Failed to persist command: #{save_res[:error]}") unless save_res[:ok]
         end
 
-        # 1. Security & Syntax Verification
-        begin
-          Rubik::Security::Guard.run_synthesis_gate(@guard, code)
-        rescue Rubik::Security::BlockedWriteError => e
-          return ToolOutput.error("Security blocked: capability '#{e.capability}' — #{e.message}")
-        rescue StandardError => e
-          return ToolOutput.error("Security blocked: Synthesized command code contains dangerous operations (#{e.message})")
+        register_live_command(name, description, scope, proc_handler, previous_meta) if @shell
+
+        "Successfully synthesized and registered !#{name} [scope: #{scope}]#{' (pre-flight verified)' if test_args}. " \
+          "You can now run it using !#{name} or via exec_repl_command('!#{name}')."
+      end
+
+      private
+
+      def verify_security_gate(code, label)
+        Rubik::Security::Guard.run_synthesis_gate(@guard, code)
+        nil
+      rescue Rubik::Security::BlockedWriteError => e
+        ToolOutput.error("Security blocked: capability '#{e.capability}' — #{e.message}")
+      rescue StandardError => e
+        ToolOutput.error("Security blocked: #{label} contains dangerous operations (#{e.message})")
+      end
+
+      # Subprocess preflight (§3.4) runs BEFORE host-side eval so malicious
+      # top-level code (e.g. sleep/exit) cannot execute in the host process.
+      def compile_and_verify_command(name, code, test_args)
+        timeout = PreflightRunner.timeout_from(@config)
+        preflight = nil
+        if test_args
+          preflight = PreflightRunner.run(code, test_args, mode: :command, guard: @guard, timeout: timeout)
+          return ToolOutput.error("Pre-flight verification failed for command '!#{name}': #{preflight}") if preflight.is_a?(String)
         end
 
         proc_handler = begin
-          eval(code, clean_binding, __FILE__, __LINE__) # rubocop:disable Security/Eval -- sentez çekirdegi; @guard.verify_synthesis_safety! ön kosulu çalisir
-        rescue ScriptError, StandardError => e
+          eval(code, PreflightRunner.clean_binding, __FILE__, __LINE__) # rubocop:disable Security/Eval -- sentez çekirdegi; @guard.verify_synthesis_safety! ön kosulu çalisir
+        rescue SystemExit, ScriptError, StandardError => e
           return ToolOutput.error("Syntax error in synthesized code: #{e.message}") # rubocop:disable Lint/NoReturnInBeginEndBlocks -- araç hata akisinda bilinçli erken dönüş
         end
 
@@ -85,83 +111,71 @@ module Rubik
                                   "(e.g. ->(args, ctx) { ... } or ->(args, out, shell) { ... })")
         end
 
-        # 1b. Optional pre-flight in an isolated child process (§3.4): verifies
-        # the handler before persistence, with a hard deadline and no terminal I/O.
-        if test_args
-          timeout = PreflightRunner.timeout_from(@config)
-          preflight = PreflightRunner.run(code, test_args, mode: :command, guard: @guard, timeout: timeout)
-          return ToolOutput.error("Pre-flight verification failed for command '!#{name}': #{preflight}") if preflight.is_a?(String)
-
-          if preflight == :spawn_failed
-            sub_ctx = @runtime_manager&.context.is_a?(Rubik::Runtime::Context) ? @runtime_manager.context.extend : nil
-            begin
-              failure = PreflightRunner.verify_in_process(timeout: timeout) { PreflightRunner.call_handler(proc_handler, test_args, mode: :command, shell: @shell) }
-              return ToolOutput.error("Pre-flight verification failed for command '!#{name}': #{failure}") if failure
-            ensure
-              sub_ctx&.dispose
-            end
-          end
+        if test_args && preflight == :spawn_failed
+          failure = run_command_in_process_preflight(proc_handler, test_args, timeout)
+          return ToolOutput.error("Pre-flight verification failed for command '!#{name}': #{failure}") if failure
         end
 
-        # 2. Persist to storage if scope is project or global
-        if [:project, :global].include?(scope)
-          save_res = @overlay_storage.save_command(name, code, scope: scope, description: description)
-          return ToolOutput.error("Failed to persist command: #{save_res[:error]}") unless save_res[:ok]
-        end
-
-        # 3. Register live in REPL shell
-        if @shell
-          @shell.register_command(name, description: "#{description} [#{scope}]", custom: true) do |cmd_args, ctx|
-            if proc_handler.arity == 1
-              proc_handler.call(cmd_args)
-            elsif proc_handler.arity == 2
-              sealed_ctx = Rubik::Runtime::SynthesizedCommandContext.wrap(ctx, shell: @shell, runtime_manager: @runtime_manager)
-              proc_handler.call(cmd_args, sealed_ctx)
-            else
-              # Operator-trusted escape hatch (issue #398): only explicitly authored 3-arity handlers land here; the RAW shell bypasses SealedCoeffects. The code passed run_synthesis_gate and, if persisted, its disk hash is verified on load (RUBIK_TRUST_OVERLAYS=1 overrides).
-              out_ctx = if ctx
-                          ctx
-                        elsif @shell.respond_to?(:command_context)
-                          Rubik::Log.warn(:tools, "[rubik] custom command invoked without a dispatch CommandContext") unless ENV["RUBIK_TEST"]
-                          @shell.command_context
-                        else
-                          @shell.output
-                        end
-              proc_handler.call(cmd_args, out_ctx.respond_to?(:out) ? out_ctx.out : out_ctx, @shell)
-            end
-          end
-
-          # Sound rollback (§1.A): restore the previous handler on dispose.
-          ctx = @runtime_manager&.context || (@shell.respond_to?(:runtime_manager) ? @shell.runtime_manager&.context : nil)
-          if ctx.respond_to?(:on_dispose) || ctx.respond_to?(:register_disposable)
-            hook = ctx.respond_to?(:on_dispose) ? :on_dispose : :register_disposable
-            ctx.send(hook) do
-              if previous_meta
-                @shell.register_command(
-                  name, description: previous_meta[:description], custom: previous_meta[:custom], audience: previous_meta[:audience],
-                  &previous_meta[:handler]
-                )
-              else
-                @shell.unregister_command(name)
-              end
-            end
-          else
-            Rubik::Log.warn(:tools, "[Synthesize] no runtime context; dispose inverse not registered for '!#{name}'")
-          end
-        end
-
-        "Successfully synthesized and registered !#{name} [scope: #{scope}]#{' (pre-flight verified)' if test_args}. " \
-          "You can now run it using !#{name} or via exec_repl_command('!#{name}')."
+        proc_handler
       end
 
-      private
+      def run_command_in_process_preflight(proc_handler, test_args, timeout)
+        sub_ctx = @runtime_manager&.context.is_a?(Rubik::Runtime::Context) ? @runtime_manager.context.extend : nil
+        PreflightRunner.verify_in_process(timeout: timeout) do
+          PreflightRunner.call_handler(proc_handler, test_args, mode: :command, shell: @shell)
+        end
+      ensure
+        sub_ctx&.dispose
+      end
 
-      def clean_binding
-        Object.new.instance_eval { binding }
+      def register_live_command(name, description, scope, proc_handler, previous_meta)
+        @shell.register_command(name, description: "#{description} [#{scope}]", custom: true) do |cmd_args, ctx|
+          dispatch_synthesized_command(proc_handler, cmd_args, ctx)
+        end
+
+        # Sound rollback (§1.A): restore the previous handler on dispose.
+        ctx = @runtime_manager&.context || (@shell.respond_to?(:runtime_manager) ? @shell.runtime_manager&.context : nil)
+        if ctx.respond_to?(:on_dispose) || ctx.respond_to?(:register_disposable)
+          hook = ctx.respond_to?(:on_dispose) ? :on_dispose : :register_disposable
+          ctx.send(hook) do
+            if previous_meta
+              @shell.register_command(
+                name, description: previous_meta[:description], custom: previous_meta[:custom], audience: previous_meta[:audience],
+                &previous_meta[:handler]
+              )
+            else
+              @shell.unregister_command(name)
+            end
+          end
+        else
+          Rubik::Log.warn(:tools, "[Synthesize] no runtime context; dispose inverse not registered for '!#{name}'")
+        end
+      end
+
+      def dispatch_synthesized_command(proc_handler, cmd_args, ctx)
+        if proc_handler.arity == 1
+          proc_handler.call(cmd_args)
+        elsif proc_handler.arity == 2
+          sealed_ctx = Rubik::Runtime::SynthesizedCommandContext.wrap(ctx, shell: @shell, runtime_manager: @runtime_manager)
+          proc_handler.call(cmd_args, sealed_ctx)
+        else
+          # Operator-trusted escape hatch (issue #398): only explicitly authored 3-arity handlers land here; the RAW shell bypasses SealedCoeffects.
+          out_ctx = if ctx
+                      ctx
+                    elsif @shell.respond_to?(:command_context)
+                      Rubik::Log.warn(:tools, "[rubik] custom command invoked without a dispatch CommandContext") unless ENV["RUBIK_TEST"]
+                      @shell.command_context
+                    else
+                      @shell.output
+                    end
+          proc_handler.call(cmd_args, out_ctx.respond_to?(:out) ? out_ctx.out : out_ctx, @shell)
+        end
       end
     end
 
     class SynthesizeToolTool < BaseTool
+      ContextHolder = Data.define(:context)
+
       DECLARATION = Declaration.new(
         name: "synthesize_tool", aliases: ["create_tool", "add_tool"],
         description: "Synthesize, verify, and register a new native function calling tool into the agent's live toolbelt " \
@@ -189,8 +203,6 @@ module Rubik
       def initialize(tool_registry = nil, overlay_storage = nil, guard = nil, legacy_runtime_manager = nil, runtime_manager: nil, runtime_context: nil, config: nil)
         super(DECLARATION)
         @tool_registry = tool_registry
-        # guard, fallback overlay storage'a da geçilir: bootstrap kabul taraması
-        # aynı operatör-policy guard örneğini kullanır (bkz. OverlayStorage).
         @guard = guard || Rubik::Security::Guard.new
         @overlay_storage = overlay_storage || Rubik::Runtime::OverlayStorage.new(guard: @guard)
         @runtime_manager = runtime_manager || legacy_runtime_manager
@@ -200,7 +212,6 @@ module Rubik
 
       def rebind_to(ctx)
         resolved_reg = ctx.respond_to?(:get) ? (ctx.get(Rubik::Coeffects::TOOL_REGISTRY) || ctx.get("tool_registry")) : (ctx["tool_registry"] if ctx.respond_to?(:[]))
-        # The plane's registry wins even when it is this very instance: a fresh Registry would swap a live toolbelt for an empty one.
         new_registry = if resolved_reg then resolved_reg
                        elsif ctx.respond_to?(:provide)
                          scoped = Rubik::Tools::Registry.new(coeffect_ctx: ctx)
@@ -208,44 +219,29 @@ module Rubik
                          scoped
                        else Rubik::Tools::Registry.new
                        end
-
-        new_runtime_manager = if ctx.is_a?(Rubik::Runtime::Context) then Struct.new(:context).new(ctx)
+        new_runtime_manager = if ctx.is_a?(Rubik::Runtime::Context) then ContextHolder.new(context: ctx)
                               elsif ctx.respond_to?(:context) then ctx
                               elsif ctx.respond_to?(:get) && ctx.get("runtime_manager") then ctx.get("runtime_manager")
                               else @runtime_manager
                               end
-
         new_runtime_ctx = if ctx.is_a?(Rubik::Runtime::Context) then ctx
                           elsif ctx.respond_to?(:context) && ctx.context.is_a?(Rubik::Runtime::Context) then ctx.context
                           else @runtime_context
                           end
-
-        self.class.new(
-          new_registry,
-          @overlay_storage,
-          @guard,
-          runtime_manager: new_runtime_manager,
-          runtime_context: new_runtime_ctx,
-          config: @config
-        )
+        self.class.new(new_registry, @overlay_storage, @guard, runtime_manager: new_runtime_manager, runtime_context: new_runtime_ctx, config: @config)
       end
 
       def execute(args = {})
         name = (args["name"] || args[:name]).to_s.strip.downcase.gsub(/[^a-z0-9_]/, "_")
         description = (args["description"] || args[:description] || "Custom native tool").to_s.strip
         scope = (args["scope"] || args[:scope] || "session").to_s.downcase.to_sym
-        # Synthesized tools execute arbitrary Ruby handlers, so ignore any
-        # model-supplied risk and hardcode :execute (issue #1117).
-        risk = :execute
+        risk = :execute # Synthesized tools run arbitrary Ruby; ignore model-supplied risk (issue #1117).
 
-        raw_schema = args["params_schema"] || args[:params_schema]
-        schema_or_error = parse_params_schema(raw_schema)
-        return schema_or_error if schema_or_error.is_a?(ToolOutput)
+        schema = parse_params_schema(args["params_schema"] || args[:params_schema])
+        return schema if schema.is_a?(ToolOutput)
 
-        schema = schema_or_error
         code = (args["code"] || args[:code]).to_s.strip
         test_args = args["test_args"] || args[:test_args]
-        # No required params => {} is a valid invocation, so pre-flight runs (issue #1031).
         test_args_defaulted = test_args.nil? && !PreflightRunner.required_params?(schema)
         test_args = {} if test_args_defaulted
 
@@ -253,110 +249,21 @@ module Rubik
         return ToolOutput.error("Invalid scope '#{scope}' — must be session, project or global.") unless [:session, :project, :global].include?(scope)
         return ToolOutput.error("Tool code cannot be empty") if code.empty?
 
-        # Guard against shadowing built-in tools. Registry#register silently
-        # overwrites, and the dispose inverse only unregisters — a synthesized
-        # "read_file" would leave the session without the real read_file after
-        # disposal. Built-ins are rejected here; overlay/MCP/synthesized tools
-        # may be hot-updated (previous instance is restored on dispose).
         previous_tool = @tool_registry&.get(name)
-        if previous_tool && @tool_registry.origin(name) == :builtin
-          msg = "Cannot overwrite built-in tool '#{name}'. Choose a distinct name (e.g. 'my_#{name}')."
-          return ToolOutput.error(msg)
-        end
+        return ToolOutput.error("Cannot overwrite built-in tool '#{name}'. Choose a distinct name (e.g. 'my_#{name}').") if previous_tool && @tool_registry.origin(name) == :builtin
 
-        # 1. Security & Pre-flight Syntax Verification in isolated Context
-        begin
-          Rubik::Security::Guard.run_synthesis_gate(@guard, code)
-        rescue Rubik::Security::BlockedWriteError => e
-          return ToolOutput.error("Security blocked: capability '#{e.capability}' — #{e.message}")
-        rescue StandardError => e
-          return ToolOutput.error("Security blocked: Synthesized tool code contains dangerous operations (#{e.message})")
-        end
+        gate_error = verify_security_gate(code)
+        return gate_error if gate_error
 
-        tool_instance = nil
-        begin
-          evaluated = eval(code, clean_binding, __FILE__, __LINE__) # rubocop:disable Security/Eval -- sentez çekirdegi
-          tool_instance = if evaluated.is_a?(Class) && evaluated < Rubik::Tools::BaseTool
-                            evaluated.new
-                          elsif evaluated.respond_to?(:call)
-                            rt_ctx = active_context
-                            Class.new(Rubik::Tools::BaseTool) do
-                              define_method(:initialize) do
-                                super(name: name, description: "#{description} [#{scope}]", risk: risk, params_schema: schema)
-                                @handler = evaluated
-                                @runtime_context = rt_ctx
-                              end
+        tool_instance = compile_and_verify_tool(name, description, scope, risk, schema, code, test_args)
+        return tool_instance if tool_instance.is_a?(ToolOutput)
 
-                              define_method(:execute) do |exec_args = {}, ctx = nil|
-                                if @handler.respond_to?(:arity) && @handler.arity.zero?
-                                  @handler.call
-                                elsif Rubik::Runtime::SynthesizedToolContext.accepts_context?(@handler)
-                                  effective_ctx = ctx || @runtime_context || Rubik::Runtime::Context.new
-                                  sealed_ctx = Rubik::Runtime::SynthesizedToolContext.wrap(effective_ctx)
-                                  @handler.call(exec_args, sealed_ctx)
-                                else
-                                  @handler.call(exec_args)
-                                end
-                              end
-                            end.new
-                          else
-                            return ToolOutput.error("Tool code must evaluate to a callable Proc (e.g. ->(args) { ... } or ->(args, ctx) { ... }).")
-                          end
-
-          if test_args
-            ctx_for_preflight = active_context
-            timeout = PreflightRunner.timeout_from(@config)
-            needs_in_process = Rubik::Runtime::SynthesizedToolContext.accepts_context?(evaluated) || evaluated.is_a?(Class)
-            preflight = needs_in_process ? :in_process : PreflightRunner.run(code, test_args, mode: :tool, guard: @guard, timeout: timeout, context: ctx_for_preflight)
-            return ToolOutput.error("Pre-flight verification failed for tool '#{name}': #{preflight}") if preflight.is_a?(String)
-
-            if [:spawn_failed, :in_process].include?(preflight)
-              sub_ctx = ctx_for_preflight.respond_to?(:extend) ? ctx_for_preflight.extend : nil
-              begin
-                failure = if evaluated.respond_to?(:call)
-                            PreflightRunner.verify_in_process(timeout: timeout) do
-                              PreflightRunner.call_handler(evaluated, test_args, mode: :tool, context: sub_ctx || ctx_for_preflight)
-                            end
-                          else
-                            PreflightRunner.verify_in_process(timeout: timeout) { tool_instance.execute(test_args) }
-                          end
-                return ToolOutput.error("Pre-flight verification failed for tool '#{name}': #{failure}") if failure
-              ensure
-                sub_ctx&.dispose! if sub_ctx.respond_to?(:dispose!)
-                sub_ctx&.dispose if sub_ctx.respond_to?(:dispose)
-              end
-            end
-          end
-        rescue ScriptError, StandardError => e
-          return ToolOutput.error("Pre-flight verification failed for tool '#{name}': #{e.message}")
-        end
-
-        # 2. Persist to storage if scope is project or global
         if [:project, :global].include?(scope)
           save_res = @overlay_storage.save_tool(name, code, scope: scope, description: description, params_schema: schema, risk: risk)
           return ToolOutput.error("Failed to persist tool: #{save_res[:error]}") unless save_res[:ok]
         end
 
-        # 3. Register live into active tool registry
-        if @tool_registry
-          previous_origin = previous_tool ? @tool_registry.origin(name) : nil
-          @tool_registry.register(tool_instance, origin: :synthesis)
-
-          # One keyed inverse restores the previous instance on hot-update.
-          ctx = active_context
-          if ctx.respond_to?(:on_dispose) || ctx.respond_to?(:register_disposable)
-            hook = ctx.respond_to?(:on_dispose) ? :on_dispose : :register_disposable
-            prior = (@synthesis_inverses ||= {})[name]
-            ctx.unregister_disposable(prior) if prior && ctx.respond_to?(:unregister_disposable)
-            @synthesis_inverses[name] = ctx.send(hook) do
-              if previous_tool && @tool_registry.respond_to?(:swap)
-                @tool_registry.swap(name, previous_tool, origin: previous_origin || :overlay)
-              else
-                @tool_registry.unregister(name)
-              end
-            end
-          end
-        end
+        register_live_tool(name, tool_instance, previous_tool) if @tool_registry
 
         verification_note = PreflightRunner.verification_note(test_args, test_args_defaulted)
         "🎉 Successfully synthesized and registered native tool '#{name}' [scope: #{scope}]. " \
@@ -364,6 +271,103 @@ module Rubik
       end
 
       private
+
+      def verify_security_gate(code)
+        Rubik::Security::Guard.run_synthesis_gate(@guard, code)
+        nil
+      rescue Rubik::Security::BlockedWriteError => e
+        ToolOutput.error("Security blocked: capability '#{e.capability}' — #{e.message}")
+      rescue StandardError => e
+        ToolOutput.error("Security blocked: Synthesized tool code contains dangerous operations (#{e.message})")
+      end
+
+      def compile_and_verify_tool(name, description, scope, risk, schema, code, test_args)
+        ctx_for_preflight = active_context
+        timeout = PreflightRunner.timeout_from(@config)
+        preflight = nil
+        if test_args
+          preflight = PreflightRunner.run(code, test_args, mode: :tool, guard: @guard, timeout: timeout, context: ctx_for_preflight, defer_context_call: !ctx_for_preflight.nil?)
+          return ToolOutput.error("Pre-flight verification failed for tool '#{name}': #{preflight}") if preflight.is_a?(String)
+        end
+
+        evaluated = eval(code, PreflightRunner.clean_binding, __FILE__, __LINE__) # rubocop:disable Security/Eval -- sentez çekirdegi
+        tool_instance = build_tool_instance(evaluated, name, description, scope, risk, schema)
+        return tool_instance if tool_instance.is_a?(ToolOutput)
+
+        needs_in_process = preflight == :spawn_failed || Rubik::Runtime::SynthesizedToolContext.accepts_context?(evaluated) || evaluated.is_a?(Class)
+        if test_args && needs_in_process
+          failure = run_tool_in_process_preflight(evaluated, tool_instance, test_args, ctx_for_preflight, timeout)
+          return ToolOutput.error("Pre-flight verification failed for tool '#{name}': #{failure}") if failure
+        end
+
+        tool_instance
+      rescue SystemExit, ScriptError, StandardError => e
+        ToolOutput.error("Pre-flight verification failed for tool '#{name}': #{e.message}")
+      end
+
+      def build_tool_instance(evaluated, name, description, scope, risk, schema)
+        return evaluated.new if evaluated.is_a?(Class) && evaluated < Rubik::Tools::BaseTool
+
+        return ToolOutput.error("Tool code must evaluate to a callable Proc (e.g. ->(args) { ... } or ->(args, ctx) { ... }).") unless evaluated.respond_to?(:call)
+
+        rt_ctx = active_context
+        Class.new(Rubik::Tools::BaseTool) do
+          define_method(:initialize) do
+            super(name: name, description: "#{description} [#{scope}]", risk: risk, params_schema: schema)
+            @handler = evaluated
+            @runtime_context = rt_ctx
+          end
+
+          define_method(:execute) do |exec_args = {}, ctx = nil|
+            if @handler.respond_to?(:arity) && @handler.arity.zero?
+              @handler.call
+            elsif Rubik::Runtime::SynthesizedToolContext.accepts_context?(@handler)
+              effective_ctx = ctx || @runtime_context || Rubik::Runtime::Context.new
+              @handler.call(exec_args, Rubik::Runtime::SynthesizedToolContext.wrap(effective_ctx))
+            else
+              @handler.call(exec_args)
+            end
+          end
+        end.new
+      end
+
+      def run_tool_in_process_preflight(evaluated, tool_instance, test_args, ctx_for_preflight, timeout)
+        sub_ctx = ctx_for_preflight.respond_to?(:extend) ? ctx_for_preflight.extend : nil
+        if evaluated.respond_to?(:call)
+          PreflightRunner.verify_in_process(timeout: timeout) do
+            PreflightRunner.call_handler(evaluated, test_args, mode: :tool, context: sub_ctx || ctx_for_preflight)
+          end
+        else
+          PreflightRunner.verify_in_process(timeout: timeout) { tool_instance.execute(test_args) }
+        end
+      ensure
+        sub_ctx.respond_to?(:dispose!) ? sub_ctx.dispose! : sub_ctx&.dispose
+      end
+
+      def register_live_tool(name, tool_instance, previous_tool)
+        @synthesis_originals ||= {}
+        unless @synthesis_originals.key?(name)
+          previous_origin = previous_tool ? @tool_registry.origin(name) : nil
+          @synthesis_originals[name] = [previous_tool, previous_origin]
+        end
+        @tool_registry.register(tool_instance, origin: :synthesis)
+
+        ctx = active_context
+        return unless ctx.respond_to?(:on_dispose) || ctx.respond_to?(:register_disposable)
+
+        hook = ctx.respond_to?(:on_dispose) ? :on_dispose : :register_disposable
+        prior = (@synthesis_inverses ||= {})[name]
+        ctx.unregister_disposable(prior) if prior && ctx.respond_to?(:unregister_disposable)
+        @synthesis_inverses[name] = ctx.send(hook) do
+          orig_tool, orig_origin = @synthesis_originals.delete(name)
+          @synthesis_inverses.delete(name)
+          if orig_tool && @tool_registry.respond_to?(:swap)
+            @tool_registry.swap(name, orig_tool, origin: orig_origin || :overlay)
+          else
+            @tool_registry.unregister(name)
+          end
+        end
+      end
 
       # Returns a validated params schema Hash, or a ToolOutput.error describing the problem.
       def parse_params_schema(raw_schema)
@@ -379,10 +383,6 @@ module Rubik
       def active_context
         @runtime_context || (@runtime_manager&.context if @runtime_manager.respond_to?(:context)) ||
           (@tool_registry.coeffect_ctx if @tool_registry.respond_to?(:coeffect_ctx))
-      end
-
-      def clean_binding
-        Object.new.instance_eval { binding }
       end
     end
   end

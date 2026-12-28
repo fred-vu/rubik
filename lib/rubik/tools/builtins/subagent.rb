@@ -218,106 +218,18 @@ module Rubik
         return ToolOutput.error("SubagentSupervisor is not available in runtime context.") unless sup
 
         action = (args["action"] || args[:action] || "list").to_s.downcase.strip
-        # Dispatch keys on the canonical form projected from Narration::ACTION_SPECS,
-        # so schema enum, help text, and these arms can never drift apart.
+        # Dispatch keys on the canonical form projected from Narration::ACTION_SPECS.
         case Rubik::SubagentContract::Narration.canonical_action(action)
-        when "list"
-          list_action(sup)
-        when "status"
-          id = resolve_id(args)
-          return ToolOutput.error("Missing required parameter 'conversation_id' for action 'status'.") if id.empty?
-
-          inst = sup.get(id)
-          return ToolOutput.error("Subagent '#{id}' not found.") unless inst
-
-          timeout = param(args, :timeout, type: :integer)
-          timeout = timeout.clamp(1, Rubik::SubagentContract::Notices::MAX_WAIT_TIMEOUT) if timeout.positive?
-          wait_reason = nil
-          if timeout.positive? && inst.running?
-            outcome = sup.respond_to?(:wait) ? sup.wait([id], timeout: timeout) : nil
-            sup.wait_for([id], timeout: timeout) unless outcome
-            wait_reason = outcome&.reason
-            inst = sup.get(id) || inst
-          end
-
-          data = inst.to_h
-          data[:provider_gate] = sup.provider_status if sup.respond_to?(:provider_status)
-          data[:wait_reason] = wait_reason if wait_reason
-          guidance = Rubik::SubagentContract::Narration.guidance(inst.state, id: inst.id, max_steps: inst.max_steps)
-          if guidance
-            data[:guidance] = guidance
-          elsif inst.running?
-            data[:guidance] = Rubik::SubagentContract::Narration.guidance(
-              :running, id: inst.id, max_steps: inst.max_steps, step: inst.current_step, uptime: inst.uptime
-            )
-          end
-          JSON.pretty_generate(data)
-        when "wait"
-          wait_action(sup, args)
-        when "transcript"
-          transcript_action(sup, args)
-        when "result"
-          result_action(sup, args)
-        when "extend_budget"
-          id = resolve_id(args)
-          return ToolOutput.error("Missing required parameter 'conversation_id' for action 'extend_budget'.") if id.empty?
-
-          steps = Rubik::SubagentContract::Budget.normalize_grant(args["steps"] || args[:steps])
-          inst = sup.get(id)
-          if sup.extend_budget(id, steps)
-            ceiling = inst.respond_to?(:max_total_steps) ? "/#{inst.max_total_steps}" : ""
-            "Step budget for subagent '#{id}' successfully extended by #{steps} steps (total budget: #{inst.max_steps}#{ceiling}, " \
-              "state: #{inst.state.to_s.upcase})."
-          elsif inst.respond_to?(:max_total_steps) && inst.max_steps >= inst.max_total_steps
-            ToolOutput.error("Subagent '#{id}' reached its lifetime step limit (#{inst.max_total_steps}); no more steps can be granted.")
-          else
-            ToolOutput.error("Subagent '#{id}' not found or cannot extend budget (current state: #{inst&.state || 'not found'}).")
-          end
-        when "resume"
-          id = resolve_id(args)
-          if id.empty?
-            report = sup.resume_all
-            return "No paused subagents to resume." if report[:resumed].empty? && report[:expired].empty?
-
-            lines = []
-            lines << "Resumed subagent(s): #{report[:resumed].join(', ')}." unless report[:resumed].empty?
-            # Honest resume report (#810 item 3 / #800): a park that expired
-            # to :failed mid-report is disclosed, never counted as resumed.
-            unless report[:expired].empty?
-              lines << "#{report[:expired].size} paused subagent(s) had already expired to :failed and were not " \
-                       "resumed (#{report[:expired].join(', ')})."
-            end
-            return lines.join(" ")
-          end
-
-          if sup.resume(id, additional_steps: args["steps"] || args[:steps])
-            "Subagent '#{id}' successfully resumed (state: #{sup.get(id).state.to_s.upcase})."
-          else
-            ToolOutput.error("Subagent '#{id}' cannot be resumed (current state: #{sup.get(id)&.state || 'not found'}).")
-          end
-        when "redeploy"
-          redeploy_action(sup, args)
-        when "reap"
-          reap_action(sup)
-        when "kill"
-          ids = resolve_ids(args)
-          return ToolOutput.error("Missing required parameter 'conversation_ids' for action 'kill'.#{id_format_hint}") if ids.empty?
-
-          killed = []
-          already_finished = []
-          ids.each do |cid|
-            outcome = sup.kill(cid, cascade: true)
-            if outcome == :already_finished
-              already_finished << cid
-            elsif outcome
-              killed << cid
-            end
-          end
-          lines = []
-          lines << "Killed subagent(s): #{killed.join(', ')}." unless killed.empty?
-          lines << "Already finished subagent(s): #{already_finished.join(', ')} (left untouched)." unless already_finished.empty?
-          lines << "No matching subagent(s) found.#{id_format_hint}" if lines.empty?
-          lines.join(" ")
+        when "list" then list_action(sup)
+        when "status" then status_action(sup, args)
+        when "wait" then wait_action(sup, args)
+        when "transcript" then transcript_action(sup, args)
+        when "result" then result_action(sup, args)
+        when "extend_budget" then extend_budget_action(sup, args)
+        when "resume" then resume_action(sup, args)
+        when "redeploy" then redeploy_action(sup, args)
+        when "reap" then reap_action(sup)
+        when "kill" then kill_action(sup, args)
         when "kill_all"
           sup.kill_all
           "All active subagents have been terminated."
@@ -330,6 +242,94 @@ module Rubik
                           "or a single id (conversation_id: 'subagent-5')."
 
       private
+
+      def status_action(sup, args)
+        id = resolve_id(args)
+        return ToolOutput.error("Missing required parameter 'conversation_id' for action 'status'.") if id.empty?
+
+        inst = sup.get(id)
+        return ToolOutput.error("Subagent '#{id}' not found.") unless inst
+
+        timeout = param(args, :timeout, type: :integer)
+        timeout = timeout.clamp(1, Rubik::SubagentContract::Notices::MAX_WAIT_TIMEOUT) if timeout.positive?
+        wait_reason = nil
+        if timeout.positive? && inst.running?
+          outcome = sup.respond_to?(:wait) ? sup.wait([id], timeout: timeout) : nil
+          sup.wait_for([id], timeout: timeout) unless outcome
+          wait_reason = outcome&.reason
+          inst = sup.get(id) || inst
+        end
+
+        data = inst.to_h
+        data[:provider_gate] = sup.provider_status if sup.respond_to?(:provider_status)
+        data[:wait_reason] = wait_reason if wait_reason
+        guidance = Rubik::SubagentContract::Narration.guidance(inst.state, id: inst.id, max_steps: inst.max_steps)
+        data[:guidance] = guidance || (if inst.running?
+                                         Rubik::SubagentContract::Narration.guidance(
+                                           :running, id: inst.id, max_steps: inst.max_steps, step: inst.current_step, uptime: inst.uptime
+                                         )
+                                       end)
+        data.delete(:guidance) unless data[:guidance]
+        JSON.pretty_generate(data)
+      end
+
+      def extend_budget_action(sup, args)
+        id = resolve_id(args)
+        return ToolOutput.error("Missing required parameter 'conversation_id' for action 'extend_budget'.") if id.empty?
+
+        steps = Rubik::SubagentContract::Budget.normalize_grant(args["steps"] || args[:steps])
+        inst = sup.get(id)
+        if sup.extend_budget(id, steps)
+          ceiling = inst.respond_to?(:max_total_steps) ? "/#{inst.max_total_steps}" : ""
+          "Step budget for subagent '#{id}' successfully extended by #{steps} steps (total budget: #{inst.max_steps}#{ceiling}, state: #{inst.state.to_s.upcase})."
+        elsif inst.respond_to?(:max_total_steps) && inst.max_steps >= inst.max_total_steps
+          ToolOutput.error("Subagent '#{id}' reached its lifetime step limit (#{inst.max_total_steps}); no more steps can be granted.")
+        else
+          ToolOutput.error("Subagent '#{id}' not found or cannot extend budget (current state: #{inst&.state || 'not found'}).")
+        end
+      end
+
+      def resume_action(sup, args)
+        id = resolve_id(args)
+        if id.empty?
+          report = sup.resume_all
+          return "No paused subagents to resume." if report[:resumed].empty? && report[:expired].empty?
+
+          lines = []
+          lines << "Resumed subagent(s): #{report[:resumed].join(', ')}." unless report[:resumed].empty?
+          unless report[:expired].empty?
+            lines << "#{report[:expired].size} paused subagent(s) had already expired to :failed and were not resumed (#{report[:expired].join(', ')})."
+          end
+          return lines.join(" ")
+        end
+
+        if sup.resume(id, additional_steps: args["steps"] || args[:steps])
+          "Subagent '#{id}' successfully resumed (state: #{sup.get(id).state.to_s.upcase})."
+        else
+          ToolOutput.error("Subagent '#{id}' cannot be resumed (current state: #{sup.get(id)&.state || 'not found'}).")
+        end
+      end
+
+      def kill_action(sup, args)
+        ids = resolve_ids(args)
+        return ToolOutput.error("Missing required parameter 'conversation_ids' for action 'kill'.#{id_format_hint}") if ids.empty?
+
+        killed = []
+        already_finished = []
+        ids.each do |cid|
+          outcome = sup.kill(cid, cascade: true)
+          if outcome == :already_finished
+            already_finished << cid
+          elsif outcome
+            killed << cid
+          end
+        end
+        lines = []
+        lines << "Killed subagent(s): #{killed.join(', ')}." unless killed.empty?
+        lines << "Already finished subagent(s): #{already_finished.join(', ')} (left untouched)." unless already_finished.empty?
+        lines << "No matching subagent(s) found.#{id_format_hint}" if lines.empty?
+        lines.join(" ")
+      end
 
       def resolve_id(args)
         resolve_ids(args).first.to_s

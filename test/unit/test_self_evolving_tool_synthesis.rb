@@ -187,7 +187,28 @@ class TestSelfEvolvingToolSynthesis < Minitest::Test
     end
 
     ctx.dispose
-    refute_nil @tool_registry.get("reused_tool"), "latest inverse still restores the prior instance"
+    assert_nil @tool_registry.get("reused_tool"), "hot-updated synthesized tool must unregister on dispose"
+  end
+
+  def test_repeated_hot_updates_over_existing_tool_restore_original_baseline
+    original = Rubik::Tools::BaseTool.new(name: "custom_fetch", description: "Original fetch")
+    @tool_registry.register(original, origin: :overlay)
+    synthesizer = Rubik::Tools::SynthesizeToolTool.new(@tool_registry, @overlay_storage, nil, runtime_manager: @runtime_manager)
+
+    3.times do |i|
+      res = synthesizer.execute(
+        "name" => "custom_fetch",
+        "description" => "Updated fetch #{i}",
+        "code" => "->(args) { #{i} }"
+      )
+      assert_includes res, "Successfully synthesized"
+    end
+
+    @runtime_manager.context.dispose
+    restored = @tool_registry.get("custom_fetch")
+    refute_nil restored
+    assert_equal "Original fetch", restored.description
+    assert_equal :overlay, @tool_registry.origin("custom_fetch")
   end
 
   def test_unsynthesize_tool_removes_live_and_disk

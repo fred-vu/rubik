@@ -19,6 +19,7 @@ module Rubik
       # and waiters fall through their own bounded timeout. Keeps the
       # lsp_diagnostics tool from ever hanging on a wedged server.
       DIAGNOSTIC_PULL_TIMEOUT = 5
+      PULL_THREAD_JOIN_TIMEOUT = 0.5
 
       # The snapshot shape returned when no running client holds the
       # document — one home shared by Client rescue paths and the Manager's
@@ -43,14 +44,29 @@ module Rubik
         # Per-path dedupe guard for in-flight pulls. A generation token
         # invalidates results from a previous incarnation (issue #1006).
         @pull_in_flight = {}
+        @pull_threads = Set.new
         @pull_generation = 0
         @pull_mutex = Mutex.new
       end
 
       def reset_pull_state!
-        @pull_mutex.synchronize do
+        threads = @pull_mutex.synchronize do
           @pull_generation += 1
           @pull_in_flight.clear
+          list = @pull_threads.to_a
+          @pull_threads.clear
+          list
+        end
+        current = Thread.current
+        threads.each do |thr|
+          next if thr.equal?(current)
+
+          begin
+            thr.kill
+            thr.join(PULL_THREAD_JOIN_TIMEOUT)
+          rescue StandardError
+            nil
+          end
         end
       end
 
@@ -159,7 +175,8 @@ module Rubik
           @pull_generation
         end
         uri = @document_uri.call(abs_path)
-        Thread.new do
+        finished = false
+        thr = Thread.new do
           result = @transport.send_request(
             "textDocument/diagnostic",
             { textDocument: { uri: uri } },
@@ -173,9 +190,12 @@ module Rubik
           Rubik::Log.warn(:lsp, "diagnostic pull failed for #{abs_path}: #{e.class}: #{e.message}")
         ensure
           @pull_mutex.synchronize do
+            finished = true
             @pull_in_flight.delete(abs_path) if generation == @pull_generation && @pull_in_flight[abs_path] == version
+            @pull_threads.delete(Thread.current)
           end
         end
+        @pull_mutex.synchronize { @pull_threads.add(thr) unless finished }
         true
       end
 

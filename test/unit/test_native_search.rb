@@ -129,6 +129,31 @@ class TestNativeSearch < Minitest::Test
     refute Rubik::Tools::NativeSearch.enabled?("auto", env: { "RUBIK_NATIVE" => "off" })
   end
 
+  def test_run_spawn_kills_child_on_exception_before_eof
+    killed_pids = []
+    fake_stdin = StringIO.new
+    fake_stdout = Object.new
+    fake_stdout.define_singleton_method(:each_line) { |&blk| blk.call("app.rb:1:boom\n") }
+    fake_waiter = Struct.new(:pid, :value).new(42_424, Struct.new(:exited?, :exitstatus).new(true, 0))
+
+    popen2_stub = lambda do |*_argv, **_opts, &blk|
+      blk.call(fake_stdin, fake_stdout, fake_waiter)
+    end
+
+    Open3.stub(:popen2, popen2_stub) do
+      Rubik::Platform.stub(:process_identity, nil) do
+        Rubik::Platform.stub(:kill_tree, ->(pid, **) { killed_pids << pid }) do
+          ok = Rubik::Tools::NativeSearch.send(:run_spawn, ["rg"], root_dir: @temp_dir, runner: nil) do |_line|
+            raise "handler crash mid-stream"
+          end
+          assert_equal false, ok
+        end
+      end
+    end
+
+    assert_equal [42_424], killed_pids, "run_spawn must kill_tree in ensure when stream exits before EOF"
+  end
+
   private
 
   def with_env(key, value)

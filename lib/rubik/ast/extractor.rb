@@ -14,7 +14,7 @@ require_relative "treesitter_extractor"
 
 module Rubik
   module AST
-    class Extractor
+    module Extractor
       FALLBACK_EXTRACTORS = {
         ".rb" => RubyExtractor,
         ".go" => GoExtractor,

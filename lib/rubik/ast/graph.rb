@@ -1,37 +1,13 @@
 # frozen_string_literal: true
 
 require_relative "symbol"
+require_relative "symbol_map"
 require_relative "extractor"
 require_relative "cache_store"
 require_relative "lookup_index"
 
 module Rubik
   module AST
-    class SymbolMap < Hash
-      attr_reader :qualified_symbols
-
-      def initialize(plain = {}, qualified = {})
-        super()
-        @qualified_symbols = qualified
-        replace(plain)
-      end
-
-      def [](key)
-        super || @qualified_symbols[key]
-      end
-
-      # Checks whether a symbol key exists in either the plain or qualified symbol maps.
-      #
-      # @param key [String] the symbol name or qualified key to look up
-      # @return [Boolean] true if the key is present in either map
-      def key?(key)
-        super || @qualified_symbols.key?(key)
-      end
-
-      # deprecated: use #key?; kept for callers using the legacy Hash#has_key? spelling.
-      alias has_key? key?
-    end
-
     class Graph
       def initialize
         @symbols = {}
