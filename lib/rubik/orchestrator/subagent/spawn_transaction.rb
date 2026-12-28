@@ -53,11 +53,22 @@ module Rubik
           # history indefinitely across long sessions (issue #1115).
           prune_settled_instances_on_spawn!
 
-          activation_init = nil
-          generated_id = nil
-          subagent_id = nil
-          child_ctx = nil
-          inst = nil
+          staged = stage_spawn_transaction(
+            role_str: role_str, prompt_str: prompt_str, type_name: type_name,
+            system_prompt: system_prompt, parent_id: parent_id, workspace_str: workspace_str,
+            model: model, max_steps: max_steps, provider: provider,
+            reserved_id: reserved_id, owner: owner
+          )
+          release_spawn_gate!(staged)
+          notify_spawn_dependents!
+          staged[:inst]
+        end
+
+        private
+
+        def stage_spawn_transaction(role_str:, prompt_str:, type_name:, system_prompt:, parent_id:,
+                                    workspace_str:, model:, max_steps:, provider:, reserved_id:, owner:)
+          staged = { inst: nil, child_ctx: nil, init: nil, subagent_id: nil, generated_id: nil }
           failure = nil
           # Critical section: validation, id reservation and registration only.
           # The blocking start-gate wait, journal append and rollback join run
@@ -65,65 +76,58 @@ module Rubik
           ready = @monitor.synchronize do
             validate_concurrency!
             validate_depth!(parent_id)
-
             profile_snapshot = resolve_profile_snapshot(type_name: type_name, role: role_str,
                                                         system_prompt: system_prompt)
-            # A profile update must not redirect rollback to a newly provided
-            # init supervisor after this spawn registered its unit.
-            activation_init = init_for_activation
-            # Transcript persistence needs the full custom prompt, whereas an
-            # unchanged built-in prompt can be reconstructed from its type.
+            staged[:init] = init_for_activation
             prompt_reconstructible = system_prompt.to_s.strip.empty? && !profile_snapshot.custom_prompt
-
-            subagent_id, generated_id = reserve_subagent_id!(reserved_id)
+            staged[:subagent_id], staged[:generated_id] = reserve_subagent_id!(reserved_id)
 
             begin
-              child_ctx = extend_root_context!(:spawn)
-              inst = build_subagent_instance(
-                subagent_id: subagent_id, parent_id: parent_id, role_str: role_str, prompt_str: prompt_str,
+              staged[:child_ctx] = extend_root_context!(:spawn)
+              staged[:inst] = build_subagent_instance(
+                subagent_id: staged[:subagent_id], parent_id: parent_id, role_str: role_str, prompt_str: prompt_str,
                 profile_snapshot: profile_snapshot, workspace: workspace_str, model: model, max_steps: max_steps,
                 provider: provider, owner: owner, prompt_reconstructible: prompt_reconstructible,
-                child_ctx: child_ctx
+                child_ctx: staged[:child_ctx]
               )
-              @instances[subagent_id] = inst
-              # Activation only ARMS the worker (start_async defers the gate);
-              # release_start! below does the ready.wait + journal append.
-              activate_instance!(inst, child_ctx: child_ctx, owner_token: owner,
-                                       init_supervisor: activation_init, defer_start: true)
+              @instances[staged[:subagent_id]] = staged[:inst]
+              activate_instance!(staged[:inst], child_ctx: staged[:child_ctx], owner_token: owner,
+                                                init_supervisor: staged[:init], defer_start: true)
               true
             rescue StandardError => e
               failure = e
-              rollback_spawn_registry!(subagent_id: subagent_id, inst: inst, generated_id: generated_id)
+              rollback_spawn_registry!(subagent_id: staged[:subagent_id], inst: staged[:inst],
+                                       generated_id: staged[:generated_id])
               false
             end
           end
 
           unless ready
-            rollback_spawn_effects!(inst: inst, child_ctx: child_ctx, init_supervisor: activation_init)
+            rollback_spawn_effects!(inst: staged[:inst], child_ctx: staged[:child_ctx], init_supervisor: staged[:init])
             raise failure
           end
 
-          begin
-            raise StartGateReleaseError, "Subagent worker start gate could not be released." unless inst.release_start!
-          rescue StandardError
-            @monitor.synchronize do
-              rollback_spawn_registry!(subagent_id: subagent_id, inst: inst, generated_id: generated_id)
-            end
-            rollback_spawn_effects!(inst: inst, child_ctx: child_ctx, init_supervisor: activation_init)
-            raise
-          end
-
-          # SS bırakma kancası: yeni başlayan instance, onu bekleyen kuyruk
-          # spesifikasyonlarını serbest bırakır (kilit DIŞINDA — emit kuralı).
-          begin
-            release_ready!
-          rescue StandardError => e
-            Rubik::Log.warn(:orchestrator, "subagent dependency release failed after successful spawn (#{e.class}: #{e.message})")
-          end
-          inst
+          staged
         end
 
-        private
+        def release_spawn_gate!(staged)
+          raise StartGateReleaseError, "Subagent worker start gate could not be released." unless staged[:inst].release_start!
+        rescue StandardError
+          @monitor.synchronize do
+            rollback_spawn_registry!(subagent_id: staged[:subagent_id], inst: staged[:inst],
+                                     generated_id: staged[:generated_id])
+          end
+          rollback_spawn_effects!(inst: staged[:inst], child_ctx: staged[:child_ctx], init_supervisor: staged[:init])
+          raise
+        end
+
+        # SS bırakma kancası: yeni başlayan instance, onu bekleyen kuyruk
+        # spesifikasyonlarını serbest bırakır (kilit DIŞINDA — emit kuralı).
+        def notify_spawn_dependents!
+          release_ready!
+        rescue StandardError => e
+          Rubik::Log.warn(:orchestrator, "subagent dependency release failed after successful spawn (#{e.class}: #{e.message})")
+        end
 
         def validate_spawn_args!(role, prompt)
           role_str = role.to_s.strip

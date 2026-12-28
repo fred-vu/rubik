@@ -54,6 +54,14 @@ module Rubik
         "git" => ["--separate-git-dir", "--file", "--output"]
       }.freeze
 
+      # Precomputed per-letter patterns for attached short-option values
+      # (e.g. `tar -czf.git/config`), avoiding dynamic Regexp compilation
+      # inside option_write_targets loops.
+      SHORT_ATTACHED_PATTERNS = (("a".."z").to_a + ("A".."Z").to_a).to_h do |letter|
+        [letter, /\A-[a-zA-Z]*?#{letter}(.+)\z/]
+      end.freeze
+      SHORT_CLUSTER_PATTERN = /\A-[a-zA-Z]+\z/
+
       def initialize(audit:, custom_patterns: [])
         @critical_patterns = (DEFAULT_CRITICAL_PATTERNS + custom_patterns).uniq
         @audit = audit
@@ -217,11 +225,11 @@ module Rubik
             elsif token.start_with?("#{name}=")
               targets << (raw.start_with?("#{name}=") ? raw.split("=", 2).last : token.split("=", 2).last)
             elsif !name.start_with?("--") && name.length == 2
-              letter = Regexp.escape(name[1])
-              attached_pattern = /\A-[a-zA-Z]*?#{letter}(.+)\z/
+              letter = name[1]
+              attached_pattern = SHORT_ATTACHED_PATTERNS[letter] || /\A-[a-zA-Z]*?#{Regexp.escape(letter)}(.+)\z/
               if (attached = token.match(attached_pattern))
                 targets << (raw.match(attached_pattern)&.[](1) || attached[1])
-              elsif token.match?(/\A-[a-zA-Z]+\z/) && token.end_with?(name[1])
+              elsif token.match?(SHORT_CLUSTER_PATTERN) && token.end_with?(letter)
                 value = argv[i + 1]
                 targets << value if value && !value.start_with?("-")
               end
@@ -231,7 +239,7 @@ module Rubik
         targets
       end
 
-      def check_critical_path_writes!(ast, cmd_str)
+      def check_critical_path_writes!(ast, cmd_str, root_dir: nil)
         ast_commands = ast.respond_to?(:commands) ? ast.commands.to_a : []
         write_targets = ast_commands.flat_map do |c|
           targets = Array(c.respond_to?(:write_paths) ? c.write_paths : nil)
@@ -266,10 +274,16 @@ module Rubik
 
           # Symlink re-check (fail-closed, issue #590): the lexical test above
           # cannot see `evil -> .git/config`, so `echo x > evil` would sail
-          # through while naming nothing critical. Resolve each write target
-          # exactly like verify_path_write! does and re-check the resolution;
-          # a nil resolution (symlink loop / permission wall) fails closed.
-          resolved = Rubik::Platform.resolved_path(wp, strict: true)
+          # through while naming nothing critical. Expand relative targets
+          # against root_dir (not Dir.pwd) before resolving so symlinks in a
+          # workspace rooted elsewhere are caught; a nil resolution (symlink
+          # loop / permission wall / invalid path) fails closed.
+          resolved = begin
+            expanded = File.expand_path(wp.to_s, root_dir || Dir.pwd)
+            Rubik::Platform.resolved_path(expanded, strict: true)
+          rescue ArgumentError
+            nil
+          end
           if resolved.nil?
             @audit.log_audit("blocked_command", command: cmd_str, reason: "path_resolution_failed", path: wp)
             display = Rubik::Security.display_command(cmd_str)

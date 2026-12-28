@@ -51,13 +51,24 @@ module Rubik
       "Update available: rubik #{result.latest} (current: #{result.current}) — run 'gem update rubik'"
     end
 
-    def check_async(&on_update)
-      Thread.new do
+    def check_async(ctx: nil, &on_update)
+      return nil if ctx.respond_to?(:disposed?) && ctx.disposed?
+
+      disposed = false
+      thread = Thread.new do
         result = check
-        on_update.call(result) if result&.update_available && on_update
+        on_update.call(result) if !disposed && result&.update_available && on_update
       rescue StandardError => e
         Rubik::Platform.debug_warn("UpdateChecker async failed: #{e.class}: #{e.message}")
       end
+      if ctx.respond_to?(:on_dispose)
+        ctx.on_dispose do
+          disposed = true
+          thread.kill if thread.alive?
+          thread.join(0.5)
+        end
+      end
+      thread
     end
 
     private

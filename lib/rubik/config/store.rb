@@ -58,7 +58,7 @@ module Rubik
       # symlinked config file would be written through; atomic_write's
       # temp+rename replaces a swapped-in symlink instead of following it.
       def save!(scope = :global, deletions: [])
-        return self if scope.nil? || scope == false || scope.to_s.downcase == "session" || scope.to_s.downcase == "none"
+        return self if scope.nil? || scope == false || ["session", "none"].include?(scope.to_s.downcase)
 
         scope_sym = scope.to_s.downcase.to_sym == :project ? :project : :global
         if scope_sym == :project && project_config_path_refused?
@@ -75,77 +75,65 @@ module Rubik
         return { ok: false, error: "refusing to save: #{target_path} is a symlink" } if scope_sym == :project && File.symlink?(target_path)
 
         ensure_owner_only!(target_path)
-
-        with_config_file_lock(target_path) do
-          # Read existing data on disk (read-only) instead of opening a write
-          # transaction, so the merge and validation happen before any bytes move.
-          existing = load_yaml(target_path)
-          scope_data = (scope_sym == :project ? @project_layer : @global_layer) || {}
-          merged = deep_merge(existing, deep_stringify_keys(scope_data))
-
-          # Explicitly overwrite model and role specs so stale keys from prior providers are not retained
-          if scope_data["models"].is_a?(Hash)
-            merged["models"] ||= {}
-            scope_data["models"].each do |r_name, r_spec|
-              merged["models"][r_name.to_s] = deep_dup(r_spec)
-            end
-          end
-          merged["model"] = deep_dup(scope_data["model"]) if scope_data["model"].is_a?(Hash)
-
-          # Issue #772: the untrusted filter runs at boot, but the disk file
-          # still holds the stripped keys. A project-scope save merges them back
-          # into @project_layer and the next delete resurrects them. Strip here
-          # so both the on-disk file and the rebuilt layer stay clean.
-          merged = filter_untrusted_project_config(merged) if scope_sym == :project && untrusted_project_workspace?
-
-          # Replay nested deletions so validate_schema sees what will be written.
-          # A blocked path means the deletion cannot reach disk and would
-          # silently resurrect on the next load — fail the save like a
-          # schema violation.
-          unapplied = Array(deletions).select { |path| deep_delete(merged, path) == :blocked }
-          validation_error = "could not apply deletion(s): #{unapplied.join(', ')}" if unapplied.any?
-
-          # Prune redundant defaults against DEFAULT_CONFIG on save
-          pruned = Pruner.prune(merged, DEFAULT_CONFIG)
-
-          # Schema validation
-          unless validation_error
-            begin
-              validate_schema(@data)
-              validate_schema(pruned)
-            rescue ArgumentError => e
-              validation_error = e.message
-            end
-          end
-
-          if validation_error
-            { ok: false, error: validation_error }
-          else
-            Rubik::Platform.atomic_write(target_path, YAML.dump(pruned))
-            if scope_sym == :project
-              @project_layer = deep_dup(pruned)
-            else
-              @global_layer = deep_dup(pruned)
-            end
-
-            if File.exist?(target_path)
-              begin
-                File.chmod(0o600, target_path)
-              rescue StandardError => e
-                # The config file may hold secret references; a chmod failure
-                # leaves it possibly world-readable with no other trace.
-                Rubik::Log.warn(:config, "[Config] 0600 chmod failed on #{target_path}: #{e.class}: #{e.message}")
-                nil
-              end
-            end
-            { ok: true, path: target_path, scope: scope_sym }
-          end
-        end
+        with_config_file_lock(target_path) { persist_locked_snapshot(target_path, scope_sym, deletions) }
       rescue StandardError => e
         { ok: false, error: e.message }
       end
 
       private
+
+      def persist_locked_snapshot(target_path, scope_sym, deletions)
+        merged = build_merged_scope_data(target_path, scope_sym)
+        unapplied = Array(deletions).select { |path| deep_delete(merged, path) == :blocked }
+        validation_error = "could not apply deletion(s): #{unapplied.join(', ')}" if unapplied.any?
+
+        pruned = Pruner.prune(merged, DEFAULT_CONFIG)
+        validation_error ||= validate_save_snapshot(pruned)
+        return { ok: false, error: validation_error } if validation_error
+
+        write_and_update_layer!(target_path, scope_sym, pruned)
+        { ok: true, path: target_path, scope: scope_sym }
+      end
+
+      def build_merged_scope_data(target_path, scope_sym)
+        existing = load_yaml(target_path)
+        scope_data = (scope_sym == :project ? @project_layer : @global_layer) || {}
+        merged = deep_merge(existing, deep_stringify_keys(scope_data))
+
+        if scope_data["models"].is_a?(Hash)
+          merged["models"] ||= {}
+          scope_data["models"].each { |r_name, r_spec| merged["models"][r_name.to_s] = deep_dup(r_spec) }
+        end
+        merged["model"] = deep_dup(scope_data["model"]) if scope_data["model"].is_a?(Hash)
+        merged = filter_untrusted_project_config(merged) if scope_sym == :project && untrusted_project_workspace?
+        merged
+      end
+
+      def validate_save_snapshot(pruned)
+        validate_schema(@data)
+        validate_schema(pruned)
+        nil
+      rescue ArgumentError => e
+        e.message
+      end
+
+      def write_and_update_layer!(target_path, scope_sym, pruned)
+        Rubik::Platform.atomic_write(target_path, YAML.dump(pruned))
+        if scope_sym == :project
+          @project_layer = deep_dup(pruned)
+        else
+          @global_layer = deep_dup(pruned)
+        end
+        chmod_owner_only(target_path)
+      end
+
+      def chmod_owner_only(target_path)
+        return unless File.exist?(target_path)
+
+        File.chmod(0o600, target_path)
+      rescue StandardError => e
+        Rubik::Log.warn(:config, "[Config] 0600 chmod failed on #{target_path}: #{e.class}: #{e.message}")
+      end
 
       # Issue #772: trust is resolved through the core trust store, not the
       # interactive CLI module, so the boot filter and project-save strip work

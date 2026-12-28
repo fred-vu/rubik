@@ -68,17 +68,18 @@ module Rubik
             # frozen Hash'lere yazmaya çalışır (sequential-op semantiği).
             op = { **op, value: deep_dup(op[:value]) } if op[:value]
             VerifyAnnotations.strip!(op)
-            # Per-op rollback: a bad op is skipped, its mutation undone.
-            snapshot = deep_dup(working)
+            # Per-op rollback: snapshot only the targeted top-level key.
+            head = op[:tokens][0]
+            had_key = working.key?(head)
+            prev = had_key ? deep_dup(working[head]) : nil
             op_reasons = apply_op(op, schema, working)
             if op_reasons.empty?
               applied_any = true
             else
-              working = snapshot
+              had_key ? (working[head] = prev) : working.delete(head)
               reasons.concat(op_reasons)
             end
           end
-          # No valid op: plain rejection, current document untouched.
           return [:rejected, reasons] unless applied_any
 
           working["rev"] = current_rev + 1

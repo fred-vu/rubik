@@ -4,6 +4,7 @@ require "json"
 require_relative "../provider"
 require_relative "../chunk_assembler"
 require_relative "../tool_call_id"
+require_relative "../tool_args_parser"
 require_relative "../../platform"
 require_relative "../../text/content_blocks"
 require_relative "../../text/message_shapes"
@@ -120,27 +121,7 @@ module Rubik
         end
 
         def parse_tool_args(args)
-          malformed = nil
-          if args.is_a?(String)
-            begin
-              parsed = JSON.parse(args)
-              if parsed.is_a?(Hash)
-                args = parsed
-              else
-                malformed = args
-                args = {}
-              end
-            rescue JSON::ParserError
-              # Issue #55 3.4: the degrade carries the rejected payload so
-              # the executor can echo it back to the model in the error row.
-              malformed = args
-              args = {}
-            end
-          elsif !args.is_a?(Hash) && !args.nil?
-            malformed = args.to_s
-            args = {}
-          end
-          [args, malformed]
+          ToolArgsParser.parse(args)
         end
 
         def calculate_usage(usage, messages, text)

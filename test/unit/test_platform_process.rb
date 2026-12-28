@@ -542,4 +542,38 @@ class TestPlatformProcess < Minitest::Test
       end
     end
   end
+
+  def test_process_alive_treats_eperm_as_alive
+    Rubik::Platform.stub(:windows?, false) do
+      ::Process.stub(:kill, ->(*) { raise Errno::EPERM }) do
+        assert Rubik::Platform.send(:process_alive?, 424_242)
+      end
+    end
+  end
+
+  def test_direct_child_pids_skips_helpers_when_proc_returns_empty_for_leaf
+    helper_called = false
+    Rubik::Platform.stub(:proc_direct_child_pids, ->(_pid) { [] }) do
+      Rubik::Platform.stub(:capture_helper, lambda { |*_args|
+        helper_called = true
+        ""
+      }) do
+        assert_equal [], Rubik::Platform.send(:direct_child_pids, ::Process.pid)
+      end
+    end
+    refute helper_called, "direct_child_pids must not spawn pgrep/ps when /proc succeeded with 0 children"
+  end
+
+  def test_direct_child_pids_skips_ps_when_pgrep_returns_empty_string
+    helpers = []
+    Rubik::Platform.stub(:proc_direct_child_pids, ->(_pid) {}) do
+      Rubik::Platform.stub(:capture_helper, lambda { |name, *_args|
+        helpers << name
+        ""
+      }) do
+        assert_equal [], Rubik::Platform.send(:direct_child_pids, 424_242)
+      end
+    end
+    assert_equal ["pgrep"], helpers, "direct_child_pids must not fall through to ps when pgrep succeeded with 0 children"
+  end
 end

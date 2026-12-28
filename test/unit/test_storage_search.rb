@@ -35,4 +35,31 @@ class TestStorageSearch < Minitest::Test
     assert_equal [0, 1, 2], Rubik::Storage::Search.matching_indices(records, haystacks, ["alpha"])
     assert_equal [], Rubik::Storage::Search.matching_indices(records, haystacks, ["alpha", "delta"])
   end
+
+  def test_ranking_handles_empty_records_and_zero_length_haystacks_without_nan
+    empty_corpus = [{ records: [], haystacks: [], folded_fields: [], has: [[]] }]
+    assert_equal [], Rubik::Storage::Ranking.rank(tokens: ["alpha"], corpus: empty_corpus, require_all: true)
+
+    zero_dl_rec = { "type" => "note", "row" => 1, "updated_at" => "2026-01-01T00:00:00Z" }
+    zero_dl_corpus = [{ records: [zero_dl_rec], haystacks: [""], folded_fields: [["", ""]], has: [[true]] }]
+    assert_equal [zero_dl_rec], Rubik::Storage::Ranking.rank(tokens: ["alpha"], corpus: zero_dl_corpus, require_all: true)
+  end
+
+  def test_ranking_preserves_exact_tie_breaking_order
+    # Identical score (same haystack and fields): tie-break by updated_at DESC, then type ASC, then row ASC.
+    r1 = { "type" => "note", "row" => 2, "updated_at" => "2026-01-01T00:00:00Z" }
+    r2 = { "type" => "note", "row" => 1, "updated_at" => "2026-01-01T00:00:00Z" }
+    r3 = { "type" => "goal", "row" => 9, "updated_at" => "2026-01-01T00:00:00Z" }
+    r4 = { "type" => "wiki", "row" => 5, "updated_at" => "2026-02-01T00:00:00Z" }
+    records = [r1, r2, r3, r4]
+    corpus = [{
+      records: records,
+      haystacks: Array.new(4, "alpha"),
+      folded_fields: Array.new(4, ["alpha", ""]),
+      has: [Array.new(4, true)]
+    }]
+
+    ranked = Rubik::Storage::Ranking.rank(tokens: ["alpha"], corpus: corpus, require_all: true)
+    assert_equal [r4, r3, r2, r1], ranked
+  end
 end

@@ -72,7 +72,7 @@ module Rubik
 
             reg.active = false
             handle = reg.handle
-            handle&.instance_variable_set(:@active, false)
+            handle&.deactivate!
 
             stack = @stacks[reg.name]
             if stack&.last == reg
@@ -107,7 +107,7 @@ module Rubik
             break unless is_dead
 
             top.active = false
-            top.handle&.instance_variable_set(:@active, false)
+            top.handle&.deactivate!
             @registrations.delete(top.revision)
             stack.pop
           end

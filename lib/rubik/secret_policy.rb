@@ -93,67 +93,12 @@ module Rubik
         return nil if raw.empty?
 
         scope = persist.to_s.downcase.to_sym == :project ? :project : :global
-        # A store name that fails validation must REFUSE the write: the
-        # generic store-error fallback below would otherwise persist the
-        # plaintext credential (issue #673).
-        invalid_names = raw.map { |path, _| secret_name(path, scope) }.uniq
-                           .reject { |name| Rubik::SecretStore.valid_name?(name) }
+        invalid_names = invalid_secret_names(raw, scope)
         return { block: invalid_secret_name_error(invalid_names) } unless invalid_names.empty?
 
-        # security.allow_project_secrets=true restores the legacy behavior:
-        # project writes act like global ones — the store is still
-        # preferred, but a store failure degrades to plaintext + warning
-        # instead of refusing the write. The override resolves ONLY from
-        # operator domains (global layer / env): a project config can never
-        # enable it for itself, or the guard would be self-serve bypassable
-        # by any repo-shipped .rubik/config.yml.
-        legacy_plaintext_ok = project_secrets_override
-        return { block: project_secret_error(leaves) } if scope == :project && !legacy_plaintext_ok
+        return { block: project_secret_error(leaves) } if scope == :project && !project_secrets_override
 
-        rewritten = deep_dup(typed_val)
-        stored = []
-        raw.each do |path, val|
-          name = secret_name(path, scope)
-          store_error = nil
-          prior = nil
-          ref = nil
-          begin
-            # Snapshot before overwriting so a later failure can restore the
-            # exact keyring state the persisted config pointers still expect.
-            prior = Rubik::SecretStore.fetch(name)
-            ref = Rubik::SecretStore.set(name, val)
-          rescue Rubik::SecretStore::Error => e
-            store_error = e
-          end
-
-          if store_error
-            unless stored.empty?
-              rollback_stored_secrets(stored, scope)
-              return { block: partial_secret_store_error(stored, store_error) }
-            end
-
-            # gh-style degradation: the write proceeds with plaintext plus a
-            # loud warning. Project scope never reaches this fallback with
-            # the plaintext guard closed — that refusal happens up front,
-            # before the store loop, so a store failure here can only mean
-            # the override was open.
-            warn_secret_store_fallback(store_error, scope)
-            return { info: plaintext_fallback_info }
-          end
-
-          # Leaf paths are full config dot-paths; the rewrite target is the
-          # typed_val subtree, so strip the write root ("providers.<n>."
-          # for whole-Hash writes). A direct leaf write carries no subtree,
-          # so the value itself becomes the pointer.
-          if rewritten.is_a?(Hash)
-            deep_set_key(rewritten, path.delete_prefix("#{key}."), ref)
-          else
-            rewritten = ref
-          end
-          stored << [path, prior]
-        end
-        names = stored.map(&:first)
-        { typed_val: rewritten, info: { stored: true, backend: Rubik::SecretStore.backend_name, names: names } }
+        store_secret_leaves(raw, key, typed_val, scope)
       end
 
       # Boot-time honesty: surface plaintext keys already sitting in the
@@ -193,6 +138,49 @@ module Rubik
       end
 
       private
+
+      def invalid_secret_names(raw, scope)
+        raw.map { |path, _| secret_name(path, scope) }.uniq
+           .reject { |name| Rubik::SecretStore.valid_name?(name) }
+      end
+
+      def store_secret_leaves(raw, key, typed_val, scope)
+        rewritten = deep_dup(typed_val)
+        stored = []
+        raw.each do |path, val|
+          prior, ref, store_error = store_single_secret(secret_name(path, scope), val)
+          return handle_secret_store_error(stored, scope, store_error) if store_error
+
+          rewritten = apply_secret_ref(rewritten, key, path, ref)
+          stored << [path, prior]
+        end
+        { typed_val: rewritten, info: { stored: true, backend: Rubik::SecretStore.backend_name, names: stored.map(&:first) } }
+      end
+
+      def store_single_secret(name, val)
+        prior = Rubik::SecretStore.fetch(name)
+        ref = Rubik::SecretStore.set(name, val)
+        [prior, ref, nil]
+      rescue Rubik::SecretStore::Error => e
+        [nil, nil, e]
+      end
+
+      def apply_secret_ref(rewritten, key, path, ref)
+        return ref unless rewritten.is_a?(Hash)
+
+        deep_set_key(rewritten, path.delete_prefix("#{key}."), ref)
+        rewritten
+      end
+
+      def handle_secret_store_error(stored, scope, store_error)
+        unless stored.empty?
+          rollback_stored_secrets(stored, scope)
+          return { block: partial_secret_store_error(stored, store_error) }
+        end
+
+        warn_secret_store_fallback(store_error, scope)
+        { info: plaintext_fallback_info }
+      end
 
       # Operator-trust domains only (env layer, then global layer). The
       # merged fetch is deliberately NOT used: the project layer could

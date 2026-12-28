@@ -38,6 +38,10 @@ module Rubik
           @active
         end
 
+        def deactivate!
+          @active = false
+        end
+
         def undo
           return false unless @active
 

@@ -109,8 +109,10 @@ module Rubik
         end
 
         def dispatch_ready(ready_read, ready_write)
-          ready_read.each { |io| wake_io(io, READABLE) }
-          ready_write.each { |io| wake_io(io, WRITABLE) }
+          ready_masks = Hash.new(0)
+          ready_read.each { |io| ready_masks[io] |= READABLE }
+          ready_write.each { |io| ready_masks[io] |= WRITABLE }
+          ready_masks.each { |io, mask| wake_io(io, mask) }
         end
 
         def wake_io(io, events)
@@ -129,11 +131,15 @@ module Rubik
               next
             end
 
+            fiber_events = 0
+            fiber_events |= READABLE if events.anybits?(READABLE) && slot[:read].key?(fiber)
+            fiber_events |= WRITABLE if events.anybits?(WRITABLE) && slot[:write].key?(fiber)
+
             # Drop both interest directions for this fiber; if it waits again
             # it re-registers with a fresh generation.
             slot[:read].delete(fiber)
             slot[:write].delete(fiber)
-            push(fiber, value: events, generation: gen)
+            push(fiber, value: fiber_events, generation: gen)
           end
           @io_waiters.delete(io) if slot[:read].empty? && slot[:write].empty?
         end

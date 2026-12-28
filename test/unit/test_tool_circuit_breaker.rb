@@ -246,4 +246,15 @@ class TestToolCircuitBreaker < Minitest::Test
     config["tools.circuit_breaker"] = { "enabled" => false, "threshold" => 4, "cooldown_seconds" => 10 }
     assert_nil executor.send(:circuit_breaker_for), "disabling breaker live clears instance"
   end
+
+  def test_step_executor_reads_breaker_config_without_shell
+    registry = Rubik::Tools::Registry.new
+    registry.register(FlakyTool.new(99))
+    config = { "tools.circuit_breaker" => { "enabled" => true, "threshold" => 2, "cooldown_seconds" => 60 } }
+    loop_double = BreakerLoop.new(registry, config)
+    assert_nil loop_double.shell
+    executor = Rubik::Orchestrator::StepExecutor.new(loop_double)
+
+    refute_nil executor.send(:circuit_breaker_for), "breaker must read @deps.config directly when @deps.shell is nil"
+  end
 end

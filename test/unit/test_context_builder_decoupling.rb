@@ -167,7 +167,7 @@ class TestContextBuilderDecoupling < Minitest::Test
       assert_includes prompt, "<ast_status state=\"warming\""
       assert_includes prompt, "indexed=\"2\""
       assert_includes prompt, "total=\"5\""
-      symbols_attr = prompt[/<ast_status[^>]*symbols="(\d+)"/, 1]
+      symbols_attr = prompt[/<ast_status\b[^<>]*symbols="(\d+)"/, 1]
       refute_nil symbols_attr, "ast_status must carry a symbols count"
       assert_operator symbols_attr.to_i, :>=, 1
     ensure

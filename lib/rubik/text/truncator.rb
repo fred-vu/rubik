@@ -124,56 +124,51 @@ module Rubik
           kept_str = clamp_tail(lines.last(max_l).join, max_c)
           window_result(str, kept_str, lines.size, sep, :short, prefix: false)
         else # :head_tail
-          if max_l <= 1
-            kept_str = clamp_head(lines.first(max_l).join, max_c)
-            return window_result(str, kept_str, lines.size, sep, :budget, prefix: true)
-          end
-
-          head_lines_count = max_l / 2
-          tail_lines_count = max_l - head_lines_count
-
-          head_chars = max_c / 2
-          tail_chars = max_c - head_chars
-
-          if lines.size == 1
-            head_lines = lines
-            tail_lines = lines
-          elsif head_lines_count + tail_lines_count >= lines.size
-            head_n = [head_lines_count, lines.size / 2].min
-            tail_n = [tail_lines_count, lines.size - head_n].min
-            head_lines = lines.first(head_n)
-            tail_lines = lines.last(tail_n)
-          else
-            head_lines = lines.first(head_lines_count)
-            tail_lines = lines.last(tail_lines_count)
-          end
-
-          head_str = head_lines.join
-          tail_str = tail_lines.join
-
-          if head_str.bytesize > head_chars
-            head_str = head_str.byteslice(0, head_chars)
-            head_str = head_str.scrub("") unless head_str.valid_encoding?
-          end
-          if tail_str.bytesize > tail_chars
-            tail_str = tail_str.byteslice(-tail_chars, tail_chars)
-            tail_str = tail_str.scrub("") unless tail_str.valid_encoding?
-          end
-
-          omitted_lines = if lines.size == 1
-                            0
-                          else
-                            head_k = head_str.empty? ? 0 : head_str.lines(sep).size
-                            tail_k = tail_str.empty? ? 0 : tail_str.lines(sep).size
-                            [lines.size - (head_k + tail_k), 0].max
-                          end
-          omitted_chars = [str.bytesize - (head_str.bytesize + tail_str.bytesize), 0].max
-          notice = "\n\n... [Truncated: #{omitted_lines} lines / #{omitted_chars} chars omitted to preserve token budget] ...\n\n"
-
-          { text: "#{head_str}#{notice}#{tail_str}", truncated: true,
-            omitted_lines: omitted_lines, omitted_chars: omitted_chars }
+          truncate_head_tail(str, lines, max_c, max_l, sep)
         end
       end
+
+      def self.truncate_head_tail(str, lines, max_c, max_l, sep)
+        if max_l <= 1
+          kept_str = clamp_head(lines.first(max_l).join, max_c)
+          return window_result(str, kept_str, lines.size, sep, :budget, prefix: true)
+        end
+
+        head_lines_count = max_l / 2
+        tail_lines_count = max_l - head_lines_count
+        head_chars = max_c / 2
+        tail_chars = max_c - head_chars
+
+        head_lines, tail_lines = split_head_tail_lines(lines, head_lines_count, tail_lines_count)
+        head_str = clamp_head(head_lines.join, head_chars)
+        tail_str = clamp_tail(tail_lines.join, tail_chars)
+
+        omitted_lines = if lines.size == 1
+                          0
+                        else
+                          head_k = head_str.empty? ? 0 : head_str.lines(sep).size
+                          tail_k = tail_str.empty? ? 0 : tail_str.lines(sep).size
+                          [lines.size - (head_k + tail_k), 0].max
+                        end
+        omitted_chars = [str.bytesize - (head_str.bytesize + tail_str.bytesize), 0].max
+        notice = "\n\n... [Truncated: #{omitted_lines} lines / #{omitted_chars} chars omitted to preserve token budget] ...\n\n"
+
+        { text: "#{head_str}#{notice}#{tail_str}", truncated: true,
+          omitted_lines: omitted_lines, omitted_chars: omitted_chars }
+      end
+
+      def self.split_head_tail_lines(lines, head_lines_count, tail_lines_count)
+        if lines.size == 1
+          [lines, lines]
+        elsif head_lines_count + tail_lines_count >= lines.size
+          head_n = [head_lines_count, lines.size / 2].min
+          tail_n = [tail_lines_count, lines.size - head_n].min
+          [lines.first(head_n), lines.last(tail_n)]
+        else
+          [lines.first(head_lines_count), lines.last(tail_lines_count)]
+        end
+      end
+      private_class_method :truncate_head_tail, :split_head_tail_lines
 
       # Post-byteslice UTF-8 guard: a byte-boundary cut can split a multibyte
       # character at either edge of the kept region. Dropping the partial

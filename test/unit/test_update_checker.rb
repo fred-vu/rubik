@@ -266,4 +266,53 @@ class TestUpdateChecker < Minitest::Test
     assert_equal 0, ctx.disposable_count
     ctx.dispose
   end
+
+  def test_check_async_with_ctx_cancels_thread_and_suppresses_callback_on_dispose
+    started = Queue.new
+    gate = Queue.new
+    callback_called = false
+    ctx = Rubik::Runtime::Context.new
+
+    checker = Rubik::UpdateChecker.new(
+      current_version: "0.22.0",
+      cache_path: @cache_path,
+      http_factory: lambda do |_uri|
+        started << true
+        gate.pop
+        '{"version":"0.99.0"}'
+      end
+    )
+
+    thread = checker.check_async(ctx: ctx) { |_result| callback_called = true }
+    assert_equal 1, ctx.disposable_count
+    started.pop
+    ctx.dispose
+    gate << true
+    thread.join(1)
+
+    refute callback_called
+    refute thread.alive?
+  end
+
+  def test_check_async_skips_spawn_when_ctx_already_disposed
+    fetched = false
+    callback_called = false
+    ctx = Rubik::Runtime::Context.new
+    ctx.dispose
+
+    checker = Rubik::UpdateChecker.new(
+      current_version: "0.22.0",
+      cache_path: @cache_path,
+      http_factory: lambda do |_uri|
+        fetched = true
+        '{"version":"0.99.0"}'
+      end
+    )
+
+    thread = checker.check_async(ctx: ctx) { |_result| callback_called = true }
+
+    assert_nil thread
+    refute fetched
+    refute callback_called
+  end
 end

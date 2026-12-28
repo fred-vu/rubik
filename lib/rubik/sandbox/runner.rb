@@ -182,8 +182,10 @@ module Rubik
 
       # `rw: nil` keeps the dir's current write mode, as in Buffer::Manager; an
       # explicit flag is authoritative, so a read-only grant downgrades an
-      # earlier writable one.
-      def add_allowed_dir(path, rw: nil) # rubocop:disable Naming/MethodParameterName -- rw: bilinçli kisa kwarg
+      # earlier writable one. Rebuilds live drivers by default (symmetric with
+      # remove_allowed_dir); batch callers may pass `rebuild: false` and call
+      # rebuild_drivers!/reconfigure! once after all mutations.
+      def add_allowed_dir(path, rw: nil, rebuild: true) # rubocop:disable Naming/MethodParameterName -- rw: bilinçli kisa kwarg
         expanded = File.expand_path(path.to_s, @root_dir)
         @allowed_external_dirs << expanded unless @allowed_external_dirs.include?(expanded)
         if rw
@@ -191,6 +193,7 @@ module Rubik
         elsif rw == false
           @rw_allowed_dirs.delete(expanded)
         end
+        rebuild_drivers! if rebuild
         expanded
       end
 
@@ -199,7 +202,7 @@ module Rubik
       # the sanctioned writable area. Added AFTER construction, so it lands
       # in the runtime-added set and survives config-touched reconfigure!.
       def register_scratch_dir(path)
-        expanded = add_allowed_dir(path, rw: true)
+        expanded = add_allowed_dir(path, rw: true, rebuild: false)
         @scratch_dir = expanded
         rebuild_drivers!
         expanded

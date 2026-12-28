@@ -83,7 +83,7 @@ module Rubik
           goal_state.ledger_id = ledger.snapshot[:storage_id]
 
           routed = ctx.router.route(task_type: :goal, prompt: goal_text)
-          ctx.runtime_manager.provide(:llm_client, routed[:provider]) if routed[:provider]
+          ctx.runtime_manager.provide(Rubik::Coeffects::LLM_CLIENT, routed[:provider]) if routed[:provider]
           # Kaynaklama (issue #454): döngü build_goal_orchestrator ile yeniden
           # kurulur — canlı Loop sürecle öldü (bilinçli asimetri; süreç-içi
           # yolda entry.loop kullanılır).

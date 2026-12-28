@@ -8,175 +8,130 @@ module Rubik
       module Matcher
         module Options
           def self.classify_options(argv, command_def)
-            known = []
-            unknown = []
-            overrides = []
-            risk_overrides = []
-            directories = []
-            delegations = []
-            positional = []
-            present_flags = []
+            state = {
+              known: [], unknown: [], overrides: [], risk_overrides: [],
+              directories: [], delegations: [], positional: [], present_flags: []
+            }
             options = command_def.options
-
-            stop_at_first_pos = command_def.delegates_to && [
-              DelegationMode::REST_ARE_ARGV,
-              DelegationMode::ARGS_ARE_EXPRESSION
-            ].include?(command_def.delegates_to.mode)
+            stop_at_first_pos = stop_at_first_positional?(command_def)
 
             i = 0
-            end_of_options = false
-
             while i < argv.size
               token = argv[i]
-
               if token == "--"
-                end_of_options = true
-                positional << token
-                i += 1
-                while i < argv.size
-                  positional << argv[i]
-                  i += 1
-                end
+                state[:positional].concat(argv[i..])
                 break
               end
 
-              if end_of_options || !token.start_with?("-")
+              unless token.start_with?("-")
                 if stop_at_first_pos
                   i += command_def.delegates_to.skip_leading_positionals
-                  positional.concat(argv[i..])
+                  state[:positional].concat(argv[i..])
                   break
                 end
-                positional << token
+                state[:positional] << token
                 i += 1
                 next
               end
 
-              # --key=value
-              if token.start_with?("--") && token.include?("=")
-                key, value = token.split("=", 2)
-                opt_def = options[key]
-                if opt_def
-                  known << token
-                  present_flags << key
-                  overrides << [key, opt_def.overrides] if opt_def.overrides
-                  risk_overrides << [key, opt_def.risk] if opt_def.risk
-                  directories << value if opt_def.captures_directory
-                else
-                  unknown << token
-                  present_flags << key
-                end
-                i += 1
-                next
-              end
-
-              # Long option --flag
-              if token.start_with?("--")
-                opt_def = options[token]
-                if opt_def
-                  known << token
-                  present_flags << token
-                  overrides << [token, opt_def.overrides] if opt_def.overrides
-                  risk_overrides << [token, opt_def.risk] if opt_def.risk
-                  if opt_def.delegates_to
-                    del_tokens = extract_delegation_tokens(argv, i, opt_def.delegates_to)
-                    delegations << [token, opt_def.delegates_to, del_tokens]
-                    i = skip_delegation_tokens(argv, i, opt_def.delegates_to)
-                    next
-                  end
-                  if opt_def.takes_value && i + 1 < argv.size
-                    i += 1
-                    value = argv[i]
-                    known << value
-                    directories << value if opt_def.captures_directory
-                  end
-                else
-                  unknown << token
-                  present_flags << token
-                end
-                i += 1
-                next
-              end
-
-              # Exact short option (e.g. -it, -exec)
-              opt_def = options[token]
-              if opt_def
-                known << token
-                present_flags << token
-                overrides << [token, opt_def.overrides] if opt_def.overrides
-                risk_overrides << [token, opt_def.risk] if opt_def.risk
-                if opt_def.delegates_to
-                  del_tokens = extract_delegation_tokens(argv, i, opt_def.delegates_to)
-                  delegations << [token, opt_def.delegates_to, del_tokens]
-                  i = skip_delegation_tokens(argv, i, opt_def.delegates_to)
-                  next
-                end
-                if opt_def.takes_value && i + 1 < argv.size
-                  i += 1
-                  value = argv[i]
-                  known << value
-                  directories << value if opt_def.captures_directory
-                end
-                i += 1
-                next
-              end
-
-              # Single char short option with joined value: -fvalue
-              if token.length >= 2 && token[0] == "-" && token[1] != "-"
-                short_flag = "-#{token[1]}"
-                opt_def = options[short_flag]
-
-                if opt_def&.takes_value && token.length > 2
-                  known << token
-                  present_flags << short_flag
-                  val = token[2..]
-                  overrides << [short_flag, opt_def.overrides] if opt_def.overrides
-                  risk_overrides << [short_flag, opt_def.risk] if opt_def.risk
-                  directories << val if opt_def.captures_directory
-                  i += 1
-                  next
-                end
-
-                # Combined short flags: -rf -> -r, -f
-                if opt_def && !opt_def.takes_value && token.length > 2
-                  all_known, p_flags, p_overrides, p_risk_overrides, next_i = parse_combined(
-                    token, options, argv, i, directories
-                  )
-                  if all_known
-                    known << token
-                    present_flags.concat(p_flags)
-                    overrides.concat(p_overrides)
-                    risk_overrides.concat(p_risk_overrides)
-                    i = next_i
-                    next
-                  end
-                end
-
-                if opt_def
-                  known << token
-                  present_flags << short_flag
-                  overrides << [short_flag, opt_def.overrides] if opt_def.overrides
-                  risk_overrides << [short_flag, opt_def.risk] if opt_def.risk
-                  if opt_def.takes_value && i + 1 < argv.size
-                    i += 1
-                    val = argv[i]
-                    known << val
-                    directories << val if opt_def.captures_directory
-                  end
-                  i += 1
-                  next
-                end
-              end
-
-              unknown << token
-              present_flags << token
-              i += 1
+              i = classify_option_token(token, argv, i, options, state)
             end
 
-            ArgvAnalysis.new(
-              known: known, unknown: unknown, overrides: overrides, risk_overrides: risk_overrides,
-              directories: directories, delegations: delegations, positional: positional,
-              present_flags: present_flags
-            )
+            ArgvAnalysis.new(**state)
+          end
+
+          def self.stop_at_first_positional?(command_def)
+            command_def.delegates_to && [
+              DelegationMode::REST_ARE_ARGV,
+              DelegationMode::ARGS_ARE_EXPRESSION
+            ].include?(command_def.delegates_to.mode)
+          end
+
+          def self.classify_option_token(token, argv, idx, options, state)
+            return handle_long_equals_option(token, idx, options, state) if token.start_with?("--") && token.include?("=")
+            return handle_long_option(token, argv, idx, options, state) if token.start_with?("--")
+            return handle_exact_option(token, argv, idx, options[token], state) if options[token]
+
+            if token.length >= 2 && token[0] == "-" && token[1] != "-"
+              next_i = handle_short_option(token, argv, idx, options, state)
+              return next_i if next_i
+            end
+
+            state[:unknown] << token
+            state[:present_flags] << token
+            idx + 1
+          end
+
+          def self.record_option_hit(state, token, flag_key, opt_def)
+            state[:known] << token
+            state[:present_flags] << flag_key
+            state[:overrides] << [flag_key, opt_def.overrides] if opt_def.overrides
+            state[:risk_overrides] << [flag_key, opt_def.risk] if opt_def.risk
+          end
+
+          def self.handle_long_equals_option(token, idx, options, state)
+            key, value = token.split("=", 2)
+            opt_def = options[key]
+            if opt_def
+              record_option_hit(state, token, key, opt_def)
+              state[:directories] << value if opt_def.captures_directory
+            else
+              state[:unknown] << token
+              state[:present_flags] << key
+            end
+            idx + 1
+          end
+
+          def self.handle_long_option(token, argv, idx, options, state)
+            opt_def = options[token]
+            return handle_exact_option(token, argv, idx, opt_def, state) if opt_def
+
+            state[:unknown] << token
+            state[:present_flags] << token
+            idx + 1
+          end
+
+          def self.handle_exact_option(token, argv, idx, opt_def, state, flag_key: token)
+            record_option_hit(state, token, flag_key, opt_def)
+            if opt_def.delegates_to
+              del_tokens = extract_delegation_tokens(argv, idx, opt_def.delegates_to)
+              state[:delegations] << [token, opt_def.delegates_to, del_tokens]
+              return skip_delegation_tokens(argv, idx, opt_def.delegates_to)
+            end
+            if opt_def.takes_value && idx + 1 < argv.size
+              idx += 1
+              value = argv[idx]
+              state[:known] << value
+              state[:directories] << value if opt_def.captures_directory
+            end
+            idx + 1
+          end
+
+          def self.handle_short_option(token, argv, idx, options, state)
+            short_flag = "-#{token[1]}"
+            opt_def = options[short_flag]
+            return nil unless opt_def
+
+            if opt_def.takes_value && token.length > 2
+              record_option_hit(state, token, short_flag, opt_def)
+              state[:directories] << token[2..] if opt_def.captures_directory
+              return idx + 1
+            end
+
+            if !opt_def.takes_value && token.length > 2
+              all_known, p_flags, p_overrides, p_risk_overrides, next_i = parse_combined(
+                token, options, argv, idx, state[:directories]
+              )
+              if all_known
+                state[:known] << token
+                state[:present_flags].concat(p_flags)
+                state[:overrides].concat(p_overrides)
+                state[:risk_overrides].concat(p_risk_overrides)
+                return next_i
+              end
+            end
+
+            handle_exact_option(token, argv, idx, opt_def, state, flag_key: short_flag)
           end
 
           def self.parse_combined(token, options, argv, idx, directories)
@@ -243,7 +198,10 @@ module Rubik
             argv.size
           end
 
-          private_class_method :parse_combined, :terminator?, :extract_delegation_tokens, :skip_delegation_tokens
+          private_class_method :stop_at_first_positional?, :classify_option_token, :record_option_hit,
+                               :handle_long_equals_option, :handle_long_option, :handle_exact_option,
+                               :handle_short_option, :parse_combined, :terminator?,
+                               :extract_delegation_tokens, :skip_delegation_tokens
         end
       end
     end

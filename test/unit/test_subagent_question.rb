@@ -366,4 +366,20 @@ class TestSubagentQuestion < Minitest::Test
     assert_equal Rubik::Orchestrator::Subagent::Questioner::DEFAULT_QUESTION_TIMEOUT, inst.question_timeout(Float::INFINITY)
     assert_equal 12.5, inst.question_timeout("12.5")
   end
+
+  def test_ask_init0_returns_promptly_when_cancelled_during_notice_emit
+    inst = new_instance
+    # Simulate cancellation landing while Notices.emit runs outside @monitor
+    # (before await_question_answer has created or waited on @answer_cond).
+    @bus.subscribe(Rubik::Orchestrator::Subagent::Notices::QUESTION_EVENT) do |payload|
+      inst.instance_variable_get(:@monitor).synchronize { inst.send(:transition!, :canceling) } if payload[:state] == :waiting_input
+    end
+
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    answer = inst.ask_init0("Should we proceed?", timeout: 30)
+    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+
+    assert_nil answer
+    assert_operator elapsed, :<, 1.0, "cancellation during emit must not block for the full question timeout"
+  end
 end

@@ -125,7 +125,12 @@ module Rubik
           retry
         end
 
-        response_builder.build(res_json, prep.messages)
+        ResponseBuilder.build(
+          res_json,
+          prep.messages,
+          estimate_tokens: method(:estimate_tokens),
+          history_text: method(:history_text)
+        )
       end
 
       # Streaming variant. Yields Chunks. Without a block, returns an
@@ -181,13 +186,6 @@ module Rubik
           prompt_caching_enabled: method(:prompt_caching_enabled?),
           assert_structured_output_supported: method(:assert_structured_output_supported!),
           response_schema_parts: method(:response_schema_parts)
-        )
-      end
-
-      def response_builder
-        @response_builder ||= ResponseBuilder.new(
-          estimate_tokens: method(:estimate_tokens),
-          history_text: method(:history_text)
         )
       end
 

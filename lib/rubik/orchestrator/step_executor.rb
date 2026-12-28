@@ -184,7 +184,7 @@ module Rubik
                   "circuit open for '#{tool_instance.name}' — repeated failures; waiting out the cooldown before retrying"
           end
 
-          raw_output = ToolTimeout.call(tool_instance, config: @deps.shell&.config,
+          raw_output = ToolTimeout.call(tool_instance, config: resolve_deps_config,
                                                        canonical_name: tool_instance.name) do
             tool_instance.execute(tool_args)
           end
@@ -212,8 +212,13 @@ module Rubik
       # Tools::ResultNormalizer (single home for both orchestrator planes).
       def normalize_raw_output(raw_output, tool_name, call_id, dur)
         Rubik::Tools::ResultNormalizer.normalize(raw_output, tool_name: tool_name, call_id: call_id,
-                                                             duration_ms: dur, config: @deps.shell&.config,
+                                                             duration_ms: dur, config: resolve_deps_config,
                                                              store: storage_store)
+      end
+
+      def resolve_deps_config
+        cfg = @deps.config if @deps.respond_to?(:config)
+        cfg.nil? && @deps.respond_to?(:shell) ? @deps.shell&.config : cfg
       end
 
       # The central store is a coeffect on the runtime context; nil when no
@@ -276,7 +281,7 @@ module Rubik
       # tools.circuit_breaker signature (enabled, threshold, cooldown_seconds)
       # changes via !config set.
       def circuit_breaker_for
-        settings = @deps.shell&.config&.fetch("tools.circuit_breaker", nil)
+        settings = resolve_deps_config&.fetch("tools.circuit_breaker", nil)
         unless settings.is_a?(Hash) && settings["enabled"]
           @circuit_breaker = nil
           @circuit_breaker_sig = nil

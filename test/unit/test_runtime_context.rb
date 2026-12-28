@@ -462,4 +462,34 @@ class TestRuntimeContext < Minitest::Test
     assert_equal 0, @ctx.disposable_count
     refute @ctx.has?(:cycled)
   end
+
+  def test_resolve_dmesg_uses_synchronized_resolve
+    dmesg = Object.new
+    dmesg.define_singleton_method(:log) { |*_args| nil }
+    @ctx.provide("dmesg", dmesg)
+
+    resolved_keys = []
+    orig_resolve = @ctx.method(:resolve)
+    @ctx.stub(:resolve, lambda { |key|
+      resolved_keys << key
+      orig_resolve.call(key)
+    }) do
+      assert_equal dmesg, @ctx.send(:resolve_dmesg)
+    end
+
+    assert_equal ["dmesg"], resolved_keys
+  end
+
+  def test_disposed_predicate_synchronizes_on_monitor
+    monitor = @ctx.instance_variable_get(:@monitor)
+    synced = false
+    orig_sync = monitor.method(:synchronize)
+    monitor.define_singleton_method(:synchronize) do |&blk|
+      synced = true
+      orig_sync.call(&blk)
+    end
+
+    refute @ctx.disposed?
+    assert synced, "disposed? must read @disposed under @monitor.synchronize"
+  end
 end

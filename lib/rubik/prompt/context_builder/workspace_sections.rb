@@ -5,7 +5,7 @@ require_relative "../../repo_context_reader"
 
 module Rubik
   module Prompt
-    class ContextBuilder
+    module ContextBuilder
       module WorkspaceSections
         def self.find_protocol_files(root_dir = Dir.pwd)
           Rubik::RepoContextReader.new(root_dir: root_dir).find_protocol_files

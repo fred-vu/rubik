@@ -96,7 +96,7 @@ module Rubik
             "anthropic-version" => "2023-06-01"
           }
           @headers.each { |k, v| headers[k.to_s] = v.to_s }
-          headers.merge!(opts[:headers]) if opts[:headers].is_a?(Hash)
+          opts[:headers].each { |k, v| headers[k.to_s] = v.to_s } if opts[:headers].is_a?(Hash)
           headers
         end
       end
