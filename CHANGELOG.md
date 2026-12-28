@@ -6,6 +6,65 @@ commits, 2026-08-23 → 2026-10-09, see `git log`).
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.25.0] - 2026-12-28
+
+The embedder-contract minor: non-TTY host applications can now register and run
+bang commands, sync buffer/context state, and answer security approvals without
+instantiating the interactive REPL or a TTY, backed by a broad security and
+runtime hardening wave.
+
+### Added
+
+- **UI-agnostic command registration and dispatch:** `REPL::CommandRegistry` and
+  `REPL::CommandRunner` extract bang-command storage and invocation out of
+  `REPL::Shell`. Embedders can register and run `!` commands headlessly, capture
+  output to a configurable IO (ANSI-stripped for headless hosts), and receive a
+  structured `:unsupported` result for the nine TTY-only built-ins instead of a
+  blocked prompt or `NoMethodError` (#1261).
+- **`Rubik::ShellSync` embedder contract:** zero-dependency core leaf defining
+  the required `sync_context_and_ast` callback, optional services, and a canonical
+  `sync!` shared with `REPL::Shell`; defensive call seams in post-apply paths stop
+  minimal shell facades from raising `NoMethodError`/`SyncFailedError` after
+  buffer changes are already on disk (#1279).
+- **`ui_approval` in the security approval seam:** `ApprovalBroker` resolves
+  `Coeffects::UI_APPROVAL` duck-typed from the shell (without requiring `repl/`
+  or `runtime/`), so non-TTY hosts supplying an approval callback can answer
+  `run_command` prompts; nil/blank/raising answers fail closed, and a resolvable
+  callback counts as interactive-capable (PR #1259, #1255).
+
+### Changed
+
+- **MCP `trusted_annotations` opt-in:** fail-closed per-server flag (literal
+  `true` only) lets proxied tools honor server-provided `readOnlyHint`;
+  synthesized hot updates now share one inverse-registration helper that retracts
+  the previous handle and preserves the original pre-synthesis baseline (#1277).
+- **Docs deploy trigger:** CI docs-site deployment now also fires on README and
+  docs changes.
+
+### Fixed
+
+- **Security classifier and delegation:** resolve relative write targets and
+  symlinks from the command's actual `chdir` base; reject unknown short-option
+  clusters while preserving escalating floor overrides; honor `delegates_to` in
+  bundled short clusters, `--opt=value` long options, and the `find -exec` /
+  `-execdir` `{} +` terminator (#1271, #1278, #1281, #1283, #1286, #1288). Wire
+  the shell into the session guard with disposal inverses so interactive
+  approvals work in embedders (#1263), and keep Windows cmd/pwsh re-gate
+  approvals single-use and fail-closed (#1265).
+- **Runtime and orchestrator:** mask per-fiber IO readiness bits by registered
+  interest, skip `UpdateChecker#check_async` when the context is disposed, and
+  make `rubik.gemspec` worktree-safe (#1266). Check instance state and deadline
+  under the monitor in `Questioner#await_question_answer`, coordinate concurrent
+  teardown disposal, and fall back to the shell's config in
+  `MaestroGate`/`StepExecutor` (#1267).
+- **Tools, LLM, REPL, and session:** guard stale LSP pull-diagnostics spawns,
+  avoid duplicate synthesis preflight for nil-context tools, and deduplicate the
+  synthesis security gate (#1270); refcount `ConnectionPool` lock pruning and
+  bound an `ast_status` test regex (#1269); synchronize history pair appends,
+  ensure `MarkdownStream#push` slices on early exit, and stop stale spinner tick
+  threads from ticking a restarted session (#1268); discard quit-only trivial
+  session files on stop (#1258).
+
 ## [0.24.0] - 2026-12-27
 
 Cooperative loop cancellation and a UI-agnostic approval callback: host
@@ -2840,7 +2899,8 @@ installation section.
 - Context: serialized index mutations, snapshot-outside-lock reconcile,
   streaming-first truncation.
 
-[Unreleased]: https://github.com/ozgurulukir/rubik/compare/v0.24.0...HEAD
+[Unreleased]: https://github.com/ozgurulukir/rubik/compare/v0.25.0...HEAD
+[0.25.0]: https://github.com/ozgurulukir/rubik/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/ozgurulukir/rubik/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/ozgurulukir/rubik/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/ozgurulukir/rubik/compare/v0.21.1...v0.22.0
