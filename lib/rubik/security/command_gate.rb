@@ -27,13 +27,13 @@ module Rubik
       # "mycurl ... | sh" or "| shadowtool".
       PIPE_TO_INTERPRETER_PATTERN = /
         \b(?:curl|wget)\b.*\|\s*
-        (?:
+        (?>
           (?:sudo|doas|env|nohup|nice|stdbuf|xargs)\s+
-          (?:
+          (?>
             (?:-[ugChprtUILdEasSinoe]
               |--(?:user|group|host|prompt|role|type|other-user|unset|chdir|split-string|
                     adjustment|input|output|error|max-args|max-procs|delimiter|arg-file)
-            )\s+[^\s|;&]+\s+
+            )\s+(?!(?:sudo|doas|env|nohup|nice|stdbuf|xargs|bash|zsh|dash|ksh|fish|sh|pwsh|python\d?|ruby|perl|node|php|lua)\b|[A-Za-z_]\w*=)[^\s|;&-][^\s|;&]*\s+
             |-[a-zA-Z0-9_-]+(?:=[^\s|;&]*)?\s+
             |[A-Za-z_]\w*=[^\s|;&]*\s+
           )*
@@ -173,7 +173,7 @@ module Rubik
         pending_approval = @approval_flow.take_pending_interactive_approval
         begin
           ast = Rubik::Security::Classifier.classify(cmd_str, shell: shell, root: @root_dir)
-          @path_policy.check_critical_path_writes!(ast, cmd_str)
+          @path_policy.check_critical_path_writes!(ast, cmd_str, root_dir: @root_dir)
           return true if verify_dangerous_classification!(ast, cmd_str)
           return true if verify_unknown_classification!(ast, cmd_str, shell: shell, allow_unknown: allow_unknown, pending_approval: pending_approval)
           return true if verify_ambiguous_parse!(ast, cmd_str, allow_unknown: allow_unknown)

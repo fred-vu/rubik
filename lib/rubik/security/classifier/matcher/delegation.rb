@@ -16,10 +16,12 @@ module Rubik
           # the Engine so prefix assignments and `env`-wrapped assignments
           # classify through one list (issue #739).
           EXECUTED_ENV_VARS = [
-            "GIT_SSH_COMMAND", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_EXTERNAL_DIFF",
+            "GIT_SSH", "GIT_SSH_COMMAND", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_EXTERNAL_DIFF",
             "GIT_PAGER", "GIT_ASKPASS", "EDITOR", "VISUAL", "PAGER", "SHELL", "BASH_ENV", "ENV",
             "SSH_ASKPASS", "SSH_COMMAND", "LESSOPEN",
-            "NODE_OPTIONS", "NODE_PATH", "PERL5OPT", "RUBYLIB", "PYTHONPATH", "PYTHONINSPECT"
+            "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH",
+            "NODE_OPTIONS", "NODE_PATH", "PERL5OPT", "PERL5LIB",
+            "RUBYLIB", "RUBYOPT", "PYTHONPATH", "PYTHONINSPECT", "PYTHONSTARTUP"
           ].freeze
           EXECUTED_ENV_PREFIXES = ["GIT_CONFIG_"].freeze
 
@@ -91,7 +93,7 @@ module Rubik
               expr_val = full_argv[1..].join(" ")
               if expr_val.strip.length.positive?
                 require_relative "../parser"
-                inner_invs, nested_warns = Parser.parse(expr_val)
+                inner_invs, nested_warns = Parser.parse(expr_val, shell: shell)
                 record_warnings(parse_warnings, nested_warns)
                 inner_invs.each do |inv|
                   results << match_inner_command(
@@ -108,7 +110,7 @@ module Rubik
               expr_val = find_flag_value(full_argv, delegation.flag)
               if expr_val
                 require_relative "../parser"
-                inner_invs, nested_warns = Parser.parse(expr_val)
+                inner_invs, nested_warns = Parser.parse(expr_val, shell: shell)
                 record_warnings(parse_warnings, nested_warns)
                 inner_invs.each do |inv|
                   results << match_inner_command(

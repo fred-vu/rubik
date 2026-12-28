@@ -11,7 +11,7 @@ require_relative "../redactor"
 
 module Rubik
   module Session
-    class Manager
+    module Manager
       PROMPT_EVENT_TYPES = ["prompt", "input", "user_turn", "repl_command"].freeze
 
       def self.project_sessions_dir(root_dir = Dir.pwd)
@@ -190,101 +190,8 @@ module Rubik
       def self.restore_session(shell, session_file)
         return { ok: false, error: "Session file not found: #{session_file}" } unless File.exist?(session_file)
 
-        event_count = 0
-        turns = []
-        last_prompt = nil
-        line_number = 0
-
-        File.foreach(session_file, mode: "rb") do |line|
-          line_number += 1
-          next if line.strip.empty?
-
-          event = begin
-            JSON.parse(scrub_line(line))
-          rescue JSON::ParserError, EncodingError, ArgumentError => e
-            # A corrupt line is dropped from the replayed history — say so
-            # instead of losing the row in silence (persistence-path
-            # honesty; partial writes after a crash are the normal cause).
-            redacted = Rubik::Redactor.redact(e.message.to_s)
-            Rubik::Log.warn(:session, "session restore: dropping unparseable line #{line_number} from #{session_file} (#{e.class}: #{redacted.chars.first(80).join})")
-            next
-          end
-
-          unless event.is_a?(Hash)
-            # A valid JSON line that is not an object (null/array/integer —
-            # hand edit or foreign writer) previously raised past this loop
-            # and failed the whole restore, discarding every good line before
-            # it. Skip it: one non-object line must not abort the restore
-            # (issue #765). Log the class only — never the content.
-            Rubik::Log.warn(:session, "session restore: skipping non-object line #{line_number} from #{session_file} (#{event.class})")
-            next
-          end
-
-          event_count += 1
-          type = event["type"].to_s
-          payload = event["payload"]
-
-          case type
-          when "user_turn"
-            content = event_text(payload.is_a?(Hash) ? payload["content"] : payload)
-            content = content.sub(/\A!goal\s+/i, "Goal: ")
-            content = content.sub(/\A!plan\s+/i, "plan ")
-            turns << { role: "user", content: content }
-            last_prompt = content
-          when "assistant_response"
-            content = event_text(payload.is_a?(Hash) ? payload["content"] : payload)
-            turns << { role: "assistant", content: content }
-          when "repl_command"
-            if payload.is_a?(Hash)
-              cmd = payload["command"]
-              out = payload["output"]
-              if cmd && !cmd.to_s.strip.empty?
-                # Bang syntax stays out of the restored LLM context (Plan 53 D-8);
-                # the session file itself keeps the literal raw command.
-                clean = cmd.to_s.delete_prefix("!")
-                turns << { role: "user", content: clean }
-                last_prompt = clean
-                turns << { role: "assistant", content: out.to_s } if out && !out.to_s.strip.empty?
-              end
-            end
-          when "input", "prompt"
-            content = event_text(if payload.is_a?(Hash)
-                                   payload["raw"] || payload["content"] || payload["input"] || payload
-                                 else
-                                   payload
-                                 end)
-            turns << { role: "user", content: content }
-            last_prompt = content
-          when "output", "assistant"
-            content = event_text(if payload.is_a?(Hash)
-                                   payload["content"] || payload["output"] || payload
-                                 else
-                                   payload
-                                 end)
-            turns << { role: "assistant", content: content }
-          end
-        end
-
-        if shell.respond_to?(:conversation_history) && shell.conversation_history
-          shell.conversation_history.clear
-          # Plan 61 D-6/D-12: merge consecutive same-role turns left by
-          # failed/legacy sessions, then fit the window to the model's
-          # token budget under the shared conversation-window policy.
-          turns = Rubik::Text::MessageSanitizer.normalize(turns)
-          ceiling = begin
-            spec = shell.config.model_spec(:default)
-            shell.llm_registry.effective_input_limit_for(spec["provider"], spec["name"])
-          rescue StandardError => e
-            Rubik::Log.warn(:session, "input ceiling lookup failed during restore (#{e.class}: #{e.message}); using nil budget")
-            nil
-          end
-          window = Rubik::Text::HistoryWindow.trim_history_to_budget(
-            turns, ceiling: ceiling,
-                   max_entries: Rubik::Text::HistoryWindow::DEFAULT_MAX_CONVERSATION_ENTRIES
-          )
-          window.each { |t| shell.conversation_history << t }
-        end
-
+        event_count, turns, last_prompt = read_session_turns(session_file)
+        turns = hydrate_conversation_history(shell, turns)
         shell.recorder.switch_session_file(session_file) if shell.respond_to?(:recorder) && shell.recorder
 
         {
@@ -298,6 +205,103 @@ module Rubik
       rescue StandardError => e
         { ok: false, error: "Failed to restore session: #{e.message}" }
       end
+
+      def self.read_session_turns(session_file)
+        event_count = 0
+        turns = []
+        last_prompt = nil
+        line_number = 0
+
+        File.foreach(session_file, mode: "rb") do |line|
+          line_number += 1
+          next if line.strip.empty?
+
+          event = parse_restore_line(line, line_number, session_file)
+          next unless event
+
+          event_count += 1
+          prompt = apply_session_event(event, turns)
+          last_prompt = prompt if prompt
+        end
+
+        [event_count, turns, last_prompt]
+      end
+      private_class_method :read_session_turns
+
+      def self.parse_restore_line(line, line_number, session_file)
+        event = JSON.parse(scrub_line(line))
+        return event if event.is_a?(Hash)
+
+        Rubik::Log.warn(:session, "session restore: skipping non-object line #{line_number} from #{session_file} (#{event.class})")
+        nil
+      rescue JSON::ParserError, EncodingError, ArgumentError => e
+        redacted = Rubik::Redactor.redact(e.message.to_s)
+        Rubik::Log.warn(:session, "session restore: dropping unparseable line #{line_number} from #{session_file} (#{e.class}: #{redacted.chars.first(80).join})")
+        nil
+      end
+      private_class_method :parse_restore_line
+
+      def self.apply_session_event(event, turns)
+        payload = event["payload"]
+        case event["type"].to_s
+        when "user_turn"
+          content = event_text(payload.is_a?(Hash) ? payload["content"] : payload)
+          content = content.sub(/\A!goal\s+/i, "Goal: ").sub(/\A!plan\s+/i, "plan ")
+          turns << { role: "user", content: content }
+          content
+        when "assistant_response"
+          turns << { role: "assistant", content: event_text(payload.is_a?(Hash) ? payload["content"] : payload) }
+          nil
+        when "repl_command"
+          apply_repl_command_event(payload, turns)
+        when "input", "prompt"
+          content = event_text(payload.is_a?(Hash) ? (payload["raw"] || payload["content"] || payload["input"] || payload) : payload)
+          turns << { role: "user", content: content }
+          content
+        when "output", "assistant"
+          content = event_text(payload.is_a?(Hash) ? (payload["content"] || payload["output"] || payload) : payload)
+          turns << { role: "assistant", content: content }
+          nil
+        end
+      end
+      private_class_method :apply_session_event
+
+      def self.apply_repl_command_event(payload, turns)
+        return nil unless payload.is_a?(Hash)
+
+        cmd = payload["command"]
+        return nil unless cmd && !cmd.to_s.strip.empty?
+
+        # Bang syntax stays out of the restored LLM context (Plan 53 D-8);
+        # the session file itself keeps the literal raw command.
+        clean = cmd.to_s.delete_prefix("!")
+        turns << { role: "user", content: clean }
+        out = payload["output"]
+        turns << { role: "assistant", content: out.to_s } if out && !out.to_s.strip.empty?
+        clean
+      end
+      private_class_method :apply_repl_command_event
+
+      def self.hydrate_conversation_history(shell, turns)
+        return turns unless shell.respond_to?(:conversation_history) && shell.conversation_history
+
+        shell.conversation_history.clear
+        normalized = Rubik::Text::MessageSanitizer.normalize(turns)
+        ceiling = begin
+          spec = shell.config.model_spec(:default)
+          shell.llm_registry.effective_input_limit_for(spec["provider"], spec["name"])
+        rescue StandardError => e
+          Rubik::Log.warn(:session, "input ceiling lookup failed during restore (#{e.class}: #{e.message}); using nil budget")
+          nil
+        end
+        window = Rubik::Text::HistoryWindow.trim_history_to_budget(
+          normalized, ceiling: ceiling,
+                      max_entries: Rubik::Text::HistoryWindow::DEFAULT_MAX_CONVERSATION_ENTRIES
+        )
+        window.each { |t| shell.conversation_history << t }
+        normalized
+      end
+      private_class_method :hydrate_conversation_history
 
       def self.parse_session_file(file, scope)
         return nil unless File.exist?(file)

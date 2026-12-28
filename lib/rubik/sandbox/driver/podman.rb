@@ -37,7 +37,7 @@ module Rubik
             "--name", container_name,
             *CONTAINER_HARDENING_FLAGS,
             "-w", "/workspace",
-            "-v", "#{workspace}:/workspace:#{workspace_mode}",
+            "-v", bind_mount_spec(workspace, "/workspace", workspace_mode),
             *allowed_dir_mounts,
             "--memory", "#{memory_limit_mb}m",
             "--cpus", cpus.to_s,

@@ -116,170 +116,171 @@ module Rubik
       # The operator-facing allowlist syntax is always a copy-pasteable
       # one-liner: `!allow-cmd add "<command>"`.
       def self.render(err)
+        ctx = build_render_context(err)
+        lines = render_lines(err, ctx)
+        lines.compact.join("\n")
+      end
+
+      def self.build_render_context(err)
         cmd = err.respond_to?(:blocked_command) ? err.blocked_command : nil
         cmd = Rubik::Security.display_command(cmd) if cmd
         rule = err.respond_to?(:rule_name) ? err.rule_name : nil
-        kind = err.respond_to?(:kind) ? err.kind : nil
-        quoted = cmd ? "\"#{cmd}\"" : nil
-        # Unstructured raises (critical-write) carry all their context in
-        # #message — never discard it behind "rule: unknown". Defense in depth:
-        # escape control chars even if a raise site forgets to.
-        message = Rubik::Security.display_command(err.message)
-        structural = cmd || rule
-        catastrophic = catastrophic?(err)
-
-        lines = if kind == :chdir_outside_root
-                  # Sandbox path fence: the working gate is !allow-dir, not
-                  # !allow-cmd — point the operator at the right one. Structured
-                  # kind:/path: from Runner#verify_chdir_safety! (no message
-                  # regex); the '<directory>' fallback covers a hypothetical
-                  # field-less raise.
-                  path = err.respond_to?(:path) ? err.path : nil
-                  [
-                    "Security blocked: #{message}",
-                    "If intended, the operator can extend the sandbox once:",
-                    "  !allow-dir add \"#{path || '<directory>'}\""
-                  ]
-                elsif !structural && message
-                  [
-                    "Security blocked: #{message}",
-                    *(path_policy_tail(kind) || ["If genuinely required and safe, the operator can allowlist it once:"])
-                  ]
-                elsif kind == :unknown_command
-                  # Database-less binary (fail-closed), NOT an interpreter
-                  # blocklist hit — the probe variant below would mislabel
-                  # it ("base rule for shell interpreters").
-                  [
-                    "Security blocked: #{message}",
-                    "The binary is not in the command database, so its effects could not be classified.",
-                    *unknown_class_tail(quoted, catastrophic, "If genuinely required and safe, the operator can allowlist it once:")
-                  ]
-                elsif kind == :approval_unavailable
-                  # Issue #805: same fail-closed unknown verdict, but this
-                  # session has no interactive approval channel — nobody could
-                  # be asked. Guidance stays operator-side; the requester can
-                  # only surface the request. A catastrophic hit here (e.g. a
-                  # fork bomb in deny mode) has no admitting valve (#1059).
-                  [
-                    "Security blocked: #{message}",
-                    "No interactive operator approval is available in this session, so nobody could be asked.",
-                    *unknown_class_tail(quoted, catastrophic, "If genuinely required and safe, ask the operator to allowlist it once:")
-                  ]
-                elsif kind == :classifier_error
-                  # AST walk crashed (fail-closed): the command was never
-                  # classified, so no rule matched — blame-free guidance
-                  # plus the explicit statement that AST evaluation failed.
-                  [
-                    "Security blocked: #{message}",
-                    "The command AST could not be evaluated (classifier error), so the command was not classified.",
-                    "If genuinely required and safe, the operator can allowlist the exact simple command once:",
-                    "  !allow-cmd add #{quoted}"
-                  ]
-                elsif kind == :parse_ambiguous
-                  # Tree-sitter reported syntax errors: a partial verdict is
-                  # not a verdict — the command was blocked unparsed. A
-                  # catastrophic verdict has no admitting valve, so it gets
-                  # the no-valve steer instead of the !allow-cmd entry (#1059).
-                  [
-                    "Security blocked: #{message}",
-                    "The command AST could not be fully parsed (tree-sitter syntax error), so the command was not classified.",
-                    *unknown_class_tail(quoted, catastrophic, "If genuinely required and safe, the operator can allowlist it once:")
-                  ]
-                elsif cmd && err.respond_to?(:probe_like) && err.probe_like
-                  # Probe branch first: `python3 --version` is probe-shaped and
-                  # must not be hijacked by the text-munging variant below.
-                  # Reachable with a catastrophic verdict when the safe-probe
-                  # exemption is disabled (e.g. `halt -h`): no valve can admit
-                  # it, so it gets the no-valve steer instead (#1059).
-                  [
-                    "Security blocked: `#{cmd}` is blocklisted by the base rule for shell interpreters, even for version checks.",
-                    *unknown_class_tail(quoted, catastrophic,
-                                        "This looks like a safe read-only probe. If intended, the operator can allowlist it once:")
-                  ]
-                elsif (segment_lines = dangerous_segment_lines(err, cmd, catastrophic))
-                  segment_lines
-                elsif (expression_lines = expression_elevation_lines(err, cmd))
-                  expression_lines
-                elsif kind == :dangerous_command && !text_munging?(cmd)
-                  # Issue #854: a lone dangerous-classified command (the
-                  # segment variant above only fires for wrapper/multi-
-                  # segment shapes) previously fell through to the generic
-                  # "was denied (rule: …)" lines, which imply a routine
-                  # allowlist retry. The dangerous phase has no broker
-                  # continuation/prompt valve — the only honest remedies are
-                  # an operator-narrowed allowlist entry or an exact
-                  # auto_approve envelope entry (see #852), and the agent
-                  # must stop retrying. Placed AFTER the probe/segment/
-                  # expression variants so richer renderings keep priority,
-                  # and text-munging commands keep their native-tools
-                  # variant below (the dangerous guard is the !cmd-first
-                  # clause so sed/awk/perl/python/ruby keep steering to
-                  # read_file → replace_file_content). The first line keeps
-                  # the historical concise "was denied (rule: …)" phrasing
-                  # and stays single-line (module contract); the phase
-                  # steer rides the following lines — never into the
-                  # message, whose "(reason: …)" tail the gate owns.
-                  capability = err.respond_to?(:capability) ? err.capability : nil
-                  exact_cmd = capability || cmd
-                  # A catastrophic fallback-regex hit has no admitting valve:
-                  # the regex re-runs after every allowlist/envelope admission
-                  # (#1047). Read the verdict carried from the raw command
-                  # instead of re-checking the lossy capability (#1059).
-                  steer_lines = if catastrophic
-                                  catastrophic_steer_lines
-                                else
-                                  [
-                                    "This dangerous command is not broker-reachable by envelope continuation or prompt — " \
-                                    "only an exact operator admission can open it, if allowlistable.",
-                                    "If genuinely required and safe, the operator can allowlist it once:",
-                                    "  !allow-cmd add #{quoted}",
-                                    "or author the exact string as a security.auto_approve envelope entry (auto/allow mode):",
-                                    "  \"#{exact_cmd}\""
-                                  ]
-                                end
-                  [
-                    "Security blocked: `#{cmd || 'command'}` was denied (rule: #{rule || 'unknown'}).",
-                    *steer_lines,
-                    "Report the command to the operator and stop retrying; the agent itself cannot run it."
-                  ]
-                elsif kind == :dangerous_pattern
-                  # The fallback-regex raise site (verify_command_fallback_regex!)
-                  # sets this kind. It is categorically catastrophic — the
-                  # regex re-runs after every admission — so it must never
-                  # fall through to the generic branch that names a valve
-                  # which cannot open the gate (#1055). Same no-valve steer
-                  # as the :dangerous_command catastrophic case above.
-                  [
-                    "Security blocked: `#{cmd || 'command'}` was denied (rule: #{rule || 'unknown'}).",
-                    *catastrophic_steer_lines,
-                    "Report the command to the operator and stop retrying; the agent itself cannot run it."
-                  ]
-                elsif text_munging?(cmd)
-                  # Reached for catastrophic text-munging commands because the
-                  # dangerous branch above guards `!text_munging?(cmd)`. The
-                  # native-tools steer still applies, but a catastrophic
-                  # verdict has no admitting valve, so it gets the no-valve
-                  # steer instead of the !allow-cmd entry (#1059).
-                  [
-                    "Security blocked: shell text-munging is not allowed for file edits.",
-                    "Use the native tools instead: read_file → replace_file_content / write_file,",
-                    "then verify with lsp_diagnostics or run_tests.",
-                    *(path_policy_tail(kind) ||
-                      unknown_class_tail(quoted, catastrophic, "If genuinely required, the operator can allowlist the exact command:"))
-                  ]
-                else
-                  [
-                    "Security blocked: `#{cmd || 'command'}` was denied (rule: #{rule || 'unknown'}).",
-                    *(path_policy_tail(kind) || [
-                      "If genuinely required and safe, the operator can allowlist it once:",
-                      "  !allow-cmd add #{quoted}"
-                    ])
-                  ]
-                end
-
-        # Never print the generic text-munging boilerplate for probe scenarios.
-        lines.compact.join("\n")
+        {
+          cmd: cmd,
+          rule: rule,
+          kind: err.respond_to?(:kind) ? err.kind : nil,
+          quoted: cmd ? "\"#{cmd}\"" : nil,
+          # Unstructured raises (critical-write) carry all their context in
+          # #message — never discard it behind "rule: unknown". Defense in depth:
+          # escape control chars even if a raise site forgets to.
+          message: Rubik::Security.display_command(err.message),
+          structural: cmd || rule,
+          catastrophic: catastrophic?(err)
+        }
       end
+
+      def self.render_lines(err, ctx)
+        return render_chdir_outside_root(err, ctx) if ctx[:kind] == :chdir_outside_root
+        return render_unstructured(ctx) if !ctx[:structural] && ctx[:message]
+
+        kind_lines = render_by_kind(ctx)
+        return kind_lines if kind_lines
+        return render_probe_like(ctx) if ctx[:cmd] && err.respond_to?(:probe_like) && err.probe_like
+
+        dangerous_segment_lines(err, ctx[:cmd], ctx[:catastrophic]) ||
+          expression_elevation_lines(err, ctx[:cmd]) ||
+          render_fallback_variant(err, ctx)
+      end
+
+      def self.render_by_kind(ctx)
+        case ctx[:kind]
+        when :unknown_command then render_unknown_command(ctx)
+        when :approval_unavailable then render_approval_unavailable(ctx)
+        when :classifier_error then render_classifier_error(ctx)
+        when :parse_ambiguous then render_parse_ambiguous(ctx)
+        end
+      end
+
+      def self.render_fallback_variant(err, ctx)
+        return render_dangerous_command(err, ctx) if ctx[:kind] == :dangerous_command && !text_munging?(ctx[:cmd])
+        return render_dangerous_pattern(ctx) if ctx[:kind] == :dangerous_pattern
+        return render_text_munging(ctx) if text_munging?(ctx[:cmd])
+
+        render_generic(ctx)
+      end
+
+      def self.render_chdir_outside_root(err, ctx)
+        path = err.respond_to?(:path) ? err.path : nil
+        [
+          "Security blocked: #{ctx[:message]}",
+          "If intended, the operator can extend the sandbox once:",
+          "  !allow-dir add \"#{path || '<directory>'}\""
+        ]
+      end
+
+      def self.render_unstructured(ctx)
+        [
+          "Security blocked: #{ctx[:message]}",
+          *(path_policy_tail(ctx[:kind]) || ["If genuinely required and safe, the operator can allowlist it once:"])
+        ]
+      end
+
+      def self.render_unknown_command(ctx)
+        [
+          "Security blocked: #{ctx[:message]}",
+          "The binary is not in the command database, so its effects could not be classified.",
+          *unknown_class_tail(ctx[:quoted], ctx[:catastrophic], "If genuinely required and safe, the operator can allowlist it once:")
+        ]
+      end
+
+      def self.render_approval_unavailable(ctx)
+        [
+          "Security blocked: #{ctx[:message]}",
+          "No interactive operator approval is available in this session, so nobody could be asked.",
+          *unknown_class_tail(ctx[:quoted], ctx[:catastrophic], "If genuinely required and safe, ask the operator to allowlist it once:")
+        ]
+      end
+
+      def self.render_classifier_error(ctx)
+        [
+          "Security blocked: #{ctx[:message]}",
+          "The command AST could not be evaluated (classifier error), so the command was not classified.",
+          "If genuinely required and safe, the operator can allowlist the exact simple command once:",
+          "  !allow-cmd add #{ctx[:quoted]}"
+        ]
+      end
+
+      def self.render_parse_ambiguous(ctx)
+        [
+          "Security blocked: #{ctx[:message]}",
+          "The command AST could not be fully parsed (tree-sitter syntax error), so the command was not classified.",
+          *unknown_class_tail(ctx[:quoted], ctx[:catastrophic], "If genuinely required and safe, the operator can allowlist it once:")
+        ]
+      end
+
+      def self.render_probe_like(ctx)
+        [
+          "Security blocked: `#{ctx[:cmd]}` is blocklisted by the base rule for shell interpreters, even for version checks.",
+          *unknown_class_tail(ctx[:quoted], ctx[:catastrophic],
+                              "This looks like a safe read-only probe. If intended, the operator can allowlist it once:")
+        ]
+      end
+
+      def self.render_dangerous_command(err, ctx)
+        capability = err.respond_to?(:capability) ? err.capability : nil
+        exact_cmd = capability || ctx[:cmd]
+        steer_lines = if ctx[:catastrophic]
+                        catastrophic_steer_lines
+                      else
+                        [
+                          "This dangerous command is not broker-reachable by envelope continuation or prompt — " \
+                          "only an exact operator admission can open it, if allowlistable.",
+                          "If genuinely required and safe, the operator can allowlist it once:",
+                          "  !allow-cmd add #{ctx[:quoted]}",
+                          "or author the exact string as a security.auto_approve envelope entry (auto/allow mode):",
+                          "  \"#{exact_cmd}\""
+                        ]
+                      end
+        [
+          "Security blocked: `#{ctx[:cmd] || 'command'}` was denied (rule: #{ctx[:rule] || 'unknown'}).",
+          *steer_lines,
+          "Report the command to the operator and stop retrying; the agent itself cannot run it."
+        ]
+      end
+
+      def self.render_dangerous_pattern(ctx)
+        [
+          "Security blocked: `#{ctx[:cmd] || 'command'}` was denied (rule: #{ctx[:rule] || 'unknown'}).",
+          *catastrophic_steer_lines,
+          "Report the command to the operator and stop retrying; the agent itself cannot run it."
+        ]
+      end
+
+      def self.render_text_munging(ctx)
+        [
+          "Security blocked: shell text-munging is not allowed for file edits.",
+          "Use the native tools instead: read_file → replace_file_content / write_file,",
+          "then verify with lsp_diagnostics or run_tests.",
+          *(path_policy_tail(ctx[:kind]) ||
+            unknown_class_tail(ctx[:quoted], ctx[:catastrophic], "If genuinely required, the operator can allowlist the exact command:"))
+        ]
+      end
+
+      def self.render_generic(ctx)
+        [
+          "Security blocked: `#{ctx[:cmd] || 'command'}` was denied (rule: #{ctx[:rule] || 'unknown'}).",
+          *(path_policy_tail(ctx[:kind]) || [
+            "If genuinely required and safe, the operator can allowlist it once:",
+            "  !allow-cmd add #{ctx[:quoted]}"
+          ])
+        ]
+      end
+
+      private_class_method :build_render_context, :render_lines, :render_by_kind, :render_fallback_variant,
+                           :render_chdir_outside_root, :render_unstructured, :render_unknown_command,
+                           :render_approval_unavailable, :render_classifier_error, :render_parse_ambiguous,
+                           :render_probe_like, :render_dangerous_command, :render_dangerous_pattern,
+                           :render_text_munging, :render_generic
 
       # Wrapper / multi-segment variant: names EVERY dangerous segment with
       # its rule and trigger instead of blaming the whole script on the first

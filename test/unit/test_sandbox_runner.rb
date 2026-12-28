@@ -77,4 +77,21 @@ class TestSandboxRunner < Minitest::Test
   ensure
     FileUtils.remove_entry(outside) if outside && Dir.exist?(outside)
   end
+
+  def test_add_allowed_dir_rebuilds_live_drivers_by_default_and_respects_rebuild_false
+    extra = Dir.mktmpdir("rubik_runner_extra")
+    other = Dir.mktmpdir("rubik_runner_other")
+
+    @runner.add_allowed_dir(extra, rw: true)
+    assert_includes @runner.host_driver.options[:allowed_dirs], extra
+    assert_includes @runner.host_driver.options[:writable_dirs], extra
+
+    @runner.add_allowed_dir(other, rw: true, rebuild: false)
+    refute_includes @runner.host_driver.options[:allowed_dirs], other
+    @runner.rebuild_drivers!
+    assert_includes @runner.host_driver.options[:allowed_dirs], other
+  ensure
+    remove_temp_dir(extra) if extra
+    remove_temp_dir(other) if other
+  end
 end
