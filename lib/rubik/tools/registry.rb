@@ -124,6 +124,11 @@ module Rubik
         registry = new(coeffect_ctx: ctx.respond_to?(:satisfied?) ? ctx : nil)
         native_switch = config || shell&.config
         svc = Services.new(ctx: ctx, overrides: service_overrides, root_dir: root_dir, native_switch: native_switch)
+        # Issue #1262: attach the embedder shell to the resolved guard when
+        # it carries none, so run_command approvals reach the shell's TTY
+        # keypress seam / UI_APPROVAL coeffect. Nil-guarded: a guard with a
+        # preset shell keeps it; a shell-less guard stays fail-closed.
+        attach_guard_shell(svc.guard, shell, ctx)
         # Raw kwarg, NOT svc.context_index — preserved verbatim from the
         # pre-catalog registry: RunTestsTool takes the caller-supplied (and
         # possibly nil) index while list/grep tools take the resolved one.
@@ -227,7 +232,20 @@ module Rubik
         registry.register(GitStatusTool.new(root_dir: root_dir))
       end
 
-      private_class_method :register_file_and_search_tools,
+      def self.attach_guard_shell(resolved_guard, shell, ctx)
+        return unless shell && resolved_guard.respond_to?(:shell=)
+        return if resolved_guard.respond_to?(:shell) && !resolved_guard.shell.nil?
+
+        resolved_guard.shell = shell
+        return unless ctx.respond_to?(:register_disposable)
+
+        ctx.register_disposable do
+          resolved_guard.shell = nil if resolved_guard.respond_to?(:shell) && resolved_guard.shell.equal?(shell)
+        end
+      end
+
+      private_class_method :attach_guard_shell,
+                           :register_file_and_search_tools,
                            :register_lsp_tools,
                            :register_execution_tools,
                            :register_repl_and_synthesis_tools,
