@@ -596,6 +596,45 @@ class TestRouterAndRegistryFailureEdges < Minitest::Test
     def satisfied?(_deps) = false
   end
 
+  def test_lsp_tools_inherit_the_manager_requirement
+    manager = Rubik::Coeffects::LSP_MANAGER
+    context = Rubik::Runtime::Context.new
+    wired = Rubik::Tools::Registry.new(coeffect_ctx: context)
+    plain = Rubik::Tools::Registry.new
+    tools = [Rubik::Tools::LSPDiagnosticsTool, Rubik::Tools::LSPHoverTool,
+             Rubik::Tools::LSPDefinitionTool, Rubik::Tools::LSPReferencesTool]
+    tools.each do |tool_class|
+      assert_equal [manager], tool_class.requires
+      tool = tool_class.new
+      wired.register(tool)
+      plain.register(tool)
+    end
+
+    names = tools.map { |tool_class| tool_class::DECLARATION.name }
+    assert_equal names, plain.schemas.map { |schema| schema[:name] }
+    assert_empty wired.schemas
+    context.provide(manager, nil)
+    assert_empty wired.schemas
+    context.provide(manager, Object.new)
+    assert_equal names, wired.schemas.map { |schema| schema[:name] }
+  ensure
+    context&.dispose
+  end
+
+  def test_nearest_tool_requirement_takes_precedence
+    subclass = Class.new(NeedsDatabase)
+    subclass.const_set(:REQUIRES, [:cache])
+    assert_equal [:cache], Class.new(subclass).requires
+  end
+
+  def test_tool_requirements_ignore_top_level_constants
+    added = !Object.const_defined?(:REQUIRES, false)
+    Object.const_set(:REQUIRES, [:unrelated]) if added
+    assert_empty Class.new(Rubik::Tools::BaseTool).requires
+  ensure
+    Object.send(:remove_const, :REQUIRES) if added
+  end
+
   def test_coeffect_gated_tool_hidden_from_schemas_but_gettable
     registry = Rubik::Tools::Registry.new(coeffect_ctx: UnsatisfiedCtx.new)
     tool = NeedsDatabase.new

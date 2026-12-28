@@ -11,10 +11,15 @@ module Rubik
     class BaseTool
       attr_reader :name, :description, :risk, :params_schema, :aliases, :allow_additional_properties, :declaration
 
-      # Coeffect contract for visibility filtering. Subclasses with a
-      # REQUIRES constant override this reader; no reflection needed at the
-      # registry call site.
-      def self.requires = const_defined?(:REQUIRES, false) ? const_get(:REQUIRES, false) : []
+      # Use the nearest tool declaration without searching Object for ::REQUIRES.
+      def self.requires
+        ancestors.each do |ancestor|
+          break if ancestor == BaseTool
+
+          return ancestor.const_get(:REQUIRES, false) if ancestor.const_defined?(:REQUIRES, false)
+        end
+        []
+      end
 
       def requires = self.class.requires
 
