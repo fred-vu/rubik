@@ -1,0 +1,23 @@
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title><%= h(@item[:title] ? "#{@item[:title]} · #{@config[:site_name]}" : "#{@config[:site_name]} — #{t(:hero_subtitle)}") %></title>
+<meta name="description" content="<%= h(@item[:description] || t(:hero_subtitle)) %>">
+<link rel="icon" type="image/svg+xml" href="<%= url_for('/favicon.svg') %>">
+<link rel="canonical" href="<%= h("#{@config[:base_url]}#{page_path(@item)}") %>">
+<link rel="alternate" hreflang="en" href="<%= h("#{@config[:base_url]}#{page_path(alternate_item('en'))}") %>">
+<link rel="alternate" hreflang="tr" href="<%= h("#{@config[:base_url]}#{page_path(alternate_item('tr'))}") %>">
+<meta property="og:title" content="<%= h(@item[:title] || @config[:site_name]) %>">
+<meta property="og:description" content="<%= h(@item[:description] || t(:hero_subtitle)) %>">
+<meta property="og:type" content="website">
+<meta property="og:url" content="<%= h("#{@config[:base_url]}#{page_path(@item)}") %>">
+<script>
+  (function () {
+    try {
+      var saved = localStorage.getItem("rubik-theme");
+      if (saved === "light" || saved === "dark") {
+        document.documentElement.setAttribute("data-theme", saved);
+      }
+    } catch (e) {}
+  })();
+</script>
+<link rel="stylesheet" href="<%= url_for('/style.css') %>">

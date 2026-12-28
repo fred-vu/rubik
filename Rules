@@ -1,0 +1,47 @@
+# frozen_string_literal: true
+
+preprocess do
+  @items.each do |item|
+    item[:lang] ||= item.identifier.to_s.start_with?("/tr/") ? "tr" : "en"
+  end
+  @config[:active_base_path] = ENV.fetch("NANOC_BASE_PATH", @config[:base_path] || "").sub(%r{/\z}, "")
+end
+
+compile "/**/*.md" do
+  filter :kramdown,
+         input: "GFM",
+         syntax_highlighter: "rouge",
+         syntax_highlighter_opts: { css_class: "highlight" },
+         hard_wrap: false,
+         auto_ids: true,
+         toc_levels: [2, 3]
+  layout "/doc.*"
+  filter :base_path, configured: @config[:base_path], active: @config[:active_base_path]
+  write item.identifier.without_ext + "/index.html"
+end
+
+compile "/index.html" do
+  filter :erb
+  layout "/landing.*"
+  filter :base_path, configured: @config[:base_path], active: @config[:active_base_path]
+  write "/index.html"
+end
+
+compile "/tr/index.html" do
+  filter :erb
+  layout "/landing.*"
+  filter :base_path, configured: @config[:base_path], active: @config[:active_base_path]
+  write "/tr/index.html"
+end
+
+compile "/style.css" do
+  write "/style.css"
+end
+
+compile "/**/*.svg" do
+  write item.identifier.to_s
+end
+
+passthrough "/**/*.{png,jpg,jpeg,webp,ico,txt,xml}"
+
+layout "/**/*", :erb

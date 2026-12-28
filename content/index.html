@@ -1,0 +1,163 @@
+---
+title: "Rubik — Ruby Terminal Coding Agent"
+description: "A Ruby terminal coding agent and interactive REPL with an in-memory virtual buffer, hybrid AST intelligence, live LSP diagnostics, and a spatiotemporal runtime."
+lang: en
+doc_id: home
+---
+
+<section class="hero">
+  <div class="hero-copy">
+    <div class="hero-badge">Ruby 3.4+ · MIT · v<%= h(@config[:project_version]) %></div>
+    <h1 class="hero-title">Code with an agent.<br><span class="accent">Review staged writes</span> before disk.</h1>
+    <p class="hero-subtitle">
+      Rubik is a Ruby terminal coding agent and interactive REPL. It connects your
+      LLM to workspace tools, hybrid AST intelligence, and live LSP diagnostics while
+      staging file edits in a reviewable in-memory virtual buffer.
+    </p>
+    <div class="hero-actions">
+      <a class="btn btn-primary" href="<%= url_for('/docs/getting-started/') %>">Get Started</a>
+      <a class="btn btn-secondary" href="<%= url_for('/docs/usage/') %>">Explore Commands</a>
+      <a class="btn btn-secondary" href="<%= h(@config[:repo_url]) %>" target="_blank" rel="noopener noreferrer">GitHub</a>
+    </div>
+  </div>
+
+  <div class="hero-terminal" aria-label="Quickstart terminal example">
+    <div class="terminal-bar" aria-hidden="true">
+      <span class="terminal-dot"></span>
+      <span class="terminal-dot"></span>
+      <span class="terminal-dot"></span>
+      <span class="terminal-title">shell · quickstart</span>
+    </div>
+    <pre><code><span class="term-comment"># Install and launch</span>
+<span class="term-prompt">$ </span><span class="term-cmd">gem install rubik</span>
+<span class="term-prompt">$ </span><span class="term-cmd">export OPENROUTER_API_KEY="your-key"</span>
+<span class="term-prompt">$ </span><span class="term-cmd">rubik</span>
+
+<span class="term-comment"># Connect a provider &amp; review staged edits</span>
+<span class="term-out">rubik (my_project) [main] &gt;</span> !connect
+<span class="term-out">rubik (my_project) [main] &gt;</span> !diff
+<span class="term-out">rubik (my_project) [main] &gt;</span> !apply</code></pre>
+  </div>
+</section>
+
+<section class="section">
+  <div class="section-header">
+    <div class="section-eyebrow">Workflow</div>
+    <h2 class="section-title">A disciplined loop from prompt to disk</h2>
+    <p class="section-desc">
+      Embed the runtime via <code>require "rubik"</code> or drive the interactive
+      REPL on Linux, macOS, and Windows.
+    </p>
+  </div>
+
+  <div class="workflow-strip">
+    <div class="workflow-step">
+      <div class="step-num">01</div>
+      <strong>Install &amp; Connect</strong>
+      <span>Run <code>rubik connect</code> or use <code>!provider add</code> with OS secret-store protection.</span>
+    </div>
+    <div class="workflow-step">
+      <div class="step-num">02</div>
+      <strong>Stage in Memory</strong>
+      <span>Model edits stage in <code>Rubik::Buffer::Manager</code> before disk writes.</span>
+    </div>
+    <div class="workflow-step">
+      <div class="step-num">03</div>
+      <strong>Inspect with <code>!diff</code></strong>
+      <span>Check unified colorized diffs alongside live LSP compiler and linter diagnostics.</span>
+    </div>
+    <div class="workflow-step">
+      <div class="step-num">04</div>
+      <strong>Apply or Undo</strong>
+      <span>Write each file with <code>!apply</code> (per-file atomic write), or discard staged edits with <code>!undo</code>.</span>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="section-header">
+    <div class="section-eyebrow">Capabilities</div>
+    <h2 class="section-title">Built for control, clarity, and extensibility</h2>
+    <p class="section-desc">
+      Everything needed for long coding sessions without sacrificing visibility into what changes.
+    </p>
+  </div>
+
+  <div class="feature-grid">
+    <article class="feature-card">
+      <div class="feature-tag">Core</div>
+      <h3>In-Memory Virtual Buffer</h3>
+      <p>
+        Edits stage in memory with snapshot history, unified <code>!diff</code> review,
+        optional apply recovery logging (<code>ApplyIntentLog</code> when a snapshot store is attached), and <code>!undo</code>.
+      </p>
+    </article>
+
+    <article class="feature-card">
+      <div class="feature-tag">Models</div>
+      <h3>Multi-Provider &amp; Role Routing</h3>
+      <p>
+        Connect Anthropic, OpenAI, OpenAI-compatible endpoints, or local Ollama. Assign
+        <code>default</code>, <code>fast</code>, and <code>advanced</code> roles with automatic failover.
+      </p>
+    </article>
+
+    <article class="feature-card">
+      <div class="feature-tag">Code Intelligence</div>
+      <h3>Hybrid AST &amp; Live LSP</h3>
+      <p>
+        Prism parses Ruby; Tree-Sitter covers Python, Go, Rust, TS/JS, C/C++, and Zig.
+        Optional LSP servers return compiler diagnostics right after edits.
+      </p>
+    </article>
+
+    <article class="feature-card">
+      <div class="feature-tag">Security</div>
+      <h3>Guarded Commands &amp; Sandbox</h3>
+      <p>
+        Command checks classify Bash and PowerShell ASTs against 200 CLI rules. Opt in
+        to Bubblewrap, Docker, or Podman isolation when needed.
+      </p>
+    </article>
+
+    <article class="feature-card">
+      <div class="feature-tag">Runtime</div>
+      <h3>Spatiotemporal Composability</h3>
+      <p>
+        Every runtime effect pairs with a LIFO cleanup inverse (<code>on_dispose</code>)
+        and explicit coeffect injection, supporting in-process reloads and live repair.
+      </p>
+    </article>
+
+    <article class="feature-card">
+      <div class="feature-tag">Long Sessions</div>
+      <h3>Goals, Plugins &amp; MCP</h3>
+      <p>
+        Track objectives with <code>!goal</code>, trim context via <code>!prune</code>,
+        extend with Ruby plugins, and connect external stdio MCP servers.
+      </p>
+    </article>
+  </div>
+
+  <div class="safety-note">
+    <strong>Safety note:</strong> To require manual approval of buffered file changes,
+    set <code>buffer.auto_apply: manual</code> and <code>buffer.model_can_apply: false</code>.
+    These settings govern file writes only—the OS sandbox is disabled by default.
+  </div>
+</section>
+
+<section class="section">
+  <div class="cta-panel">
+    <div>
+      <h2>Ready for your first session?</h2>
+      <p>
+        Walk through installation, provider setup, staged diffs, configuration recipes,
+        and the spatiotemporal architecture behind Rubik.
+      </p>
+    </div>
+    <div class="hero-actions">
+      <a class="btn btn-primary" href="<%= url_for('/docs/getting-started/') %>">Read Getting Started</a>
+      <a class="btn btn-secondary" href="<%= url_for('/docs/architecture/') %>">Architecture Guide</a>
+    </div>
+  </div>
+</section>

@@ -1,0 +1,70 @@
+<footer class="site-footer">
+  <div class="footer-inner">
+    <div class="footer-brand">
+      <div class="footer-title"><%= h(@config[:site_name]) %></div>
+      <p class="footer-tagline"><%= h(t(:footer_tagline)) %></p>
+    </div>
+
+    <div class="footer-cols">
+      <div class="footer-col">
+        <h3><%= h(t(:footer_docs)) %></h3>
+        <ul>
+          <li><a href="<%= url_for(tr? ? '/tr/docs/getting-started/' : '/docs/getting-started/') %>"><%= h(t(:footer_get_started)) %></a></li>
+          <li><a href="<%= url_for(tr? ? '/tr/docs/usage/' : '/docs/usage/') %>"><%= h(t(:footer_usage)) %></a></li>
+          <li><a href="<%= url_for(tr? ? '/tr/docs/configuration/' : '/docs/configuration/') %>"><%= h(t(:footer_config)) %></a></li>
+          <li><a href="<%= url_for(tr? ? '/tr/docs/architecture/' : '/docs/architecture/') %>"><%= h(t(:footer_arch)) %></a></li>
+        </ul>
+      </div>
+
+      <div class="footer-col">
+        <h3><%= h(t(:footer_project)) %></h3>
+        <ul>
+          <li><a href="<%= h(@config[:repo_url]) %>" target="_blank" rel="noopener noreferrer">GitHub</a></li>
+          <li><a href="<%= h("#{@config[:repo_url]}/blob/main/CHANGELOG.md") %>" target="_blank" rel="noopener noreferrer"><%= h(t(:footer_releases)) %></a></li>
+          <li><a href="<%= h("#{@config[:repo_url]}/issues") %>" target="_blank" rel="noopener noreferrer"><%= h(t(:footer_issues)) %></a></li>
+          <li><a href="<%= h("#{@config[:repo_url]}/blob/main/LICENSE") %>" target="_blank" rel="noopener noreferrer"><%= h(t(:footer_license)) %></a></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <div class="footer-bottom">
+    <span>© <%= Time.now.year %> Rubik · <%= h(t(:footer_license)) %></span>
+    <span><%= h(t(:footer_built_with)) %></span>
+  </div>
+</footer>
+
+<script>
+  (function () {
+    var root = document.documentElement;
+    var themeBtn = document.querySelector("[data-theme-toggle]");
+    if (themeBtn) {
+      themeBtn.addEventListener("click", function () {
+        var current = root.getAttribute("data-theme");
+        var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+        var isDark = current ? current === "dark" : prefersDark;
+        var next = isDark ? "light" : "dark";
+        root.setAttribute("data-theme", next);
+        try { localStorage.setItem("rubik-theme", next); } catch (e) {}
+      });
+    }
+
+    var menuBtn = document.querySelector("[data-menu-toggle]");
+    var sidebar = document.getElementById("docs-sidebar");
+    var backdrop = document.querySelector("[data-sidebar-backdrop]");
+    function setSidebar(open) {
+      if (!sidebar || !menuBtn) return;
+      sidebar.setAttribute("data-open", open ? "true" : "false");
+      menuBtn.setAttribute("aria-expanded", open ? "true" : "false");
+      if (backdrop) backdrop.setAttribute("data-open", open ? "true" : "false");
+    }
+    if (menuBtn && sidebar) {
+      menuBtn.addEventListener("click", function () {
+        setSidebar(sidebar.getAttribute("data-open") !== "true");
+      });
+    }
+    if (backdrop) {
+      backdrop.addEventListener("click", function () { setSidebar(false); });
+    }
+  })();
+</script>

@@ -1,0 +1,24 @@
+# Nanoc configuration for Rubik documentation & landing site
+base_url: "https://ozgurulukir.github.io/rubik"
+base_path: "/rubik"
+repo_url: "https://github.com/ozgurulukir/rubik"
+site_name: "Rubik"
+project_version: "0.24.0"
+
+text_extensions:
+  - css
+  - erb
+  - html
+  - md
+  - svg
+  - txt
+  - xml
+
+output_dir: output
+
+data_sources:
+  - type: filesystem
+    encoding: utf-8
+
+prune:
+  auto_prune: true

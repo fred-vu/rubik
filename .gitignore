@@ -1,0 +1,7 @@
+# Output & build directories
+output/
+tmp/
+.nanoc/
+crash.log
+.DS_Store
+*.swp

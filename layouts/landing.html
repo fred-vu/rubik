@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html lang="<%= h(current_lang) %>">
+<head>
+  <%= render '/_head.*' %>
+</head>
+<body class="layout-landing">
+  <%= render '/_header.*', show_sidebar_toggle: false %>
+  <main id="main-content" class="landing-main">
+    <%= yield %>
+  </main>
+  <%= render '/_footer.*' %>
+</body>
+</html>

@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="<%= h(current_lang) %>">
+<head>
+  <%= render '/_head.*' %>
+</head>
+<body class="layout-doc">
+  <%= render '/_header.*', show_sidebar_toggle: true %>
+  <div class="sidebar-backdrop" data-sidebar-backdrop data-open="false"></div>
+
+  <div class="doc-shell">
+    <aside id="docs-sidebar" class="doc-sidebar" aria-label="<%= h(t(:on_this_page)) %>" data-open="false">
+      <nav class="sidebar-nav">
+        <% grouped_docs_for(current_lang).each do |category, items| %>
+          <div class="sidebar-group">
+            <h2 class="sidebar-category"><%= h(category) %></h2>
+            <ul class="sidebar-list">
+              <% items.each do |doc| %>
+                <li>
+                  <a class="sidebar-link<%= ' is-active' if active_page?(doc) %>" href="<%= url_for(page_path(doc)) %>" <%= 'aria-current="page"' if active_page?(doc) %>>
+                    <%= h(doc[:title]) %>
+                  </a>
+                </li>
+              <% end %>
+            </ul>
+          </div>
+        <% end %>
+      </nav>
+    </aside>
+
+    <main id="main-content" class="doc-main">
+      <article class="prose">
+        <% if @item[:category] %>
+          <div class="doc-eyebrow"><%= h(@item[:category]) %></div>
+        <% end %>
+        <h1 class="doc-title"><%= h(@item[:title]) %></h1>
+        <% if @item[:description] %>
+          <p class="doc-lead"><%= h(@item[:description]) %></p>
+        <% end %>
+
+        <%= yield %>
+      </article>
+
+      <% prev_doc, next_doc = prev_next_docs %>
+      <% if prev_doc || next_doc %>
+        <nav class="doc-pager" aria-label="Pagination">
+          <% if prev_doc %>
+            <a class="pager-link pager-prev" href="<%= url_for(page_path(prev_doc)) %>">
+              <span class="pager-label">← <%= h(t(:prev_page)) %></span>
+              <span class="pager-title"><%= h(prev_doc[:title]) %></span>
+            </a>
+          <% else %>
+            <span></span>
+          <% end %>
+
+          <% if next_doc %>
+            <a class="pager-link pager-next" href="<%= url_for(page_path(next_doc)) %>">
+              <span class="pager-label"><%= h(t(:next_page)) %> →</span>
+              <span class="pager-title"><%= h(next_doc[:title]) %></span>
+            </a>
+          <% end %>
+        </nav>
+      <% end %>
+    </main>
+  </div>
+
+  <%= render '/_footer.*' %>
+</body>
+</html>

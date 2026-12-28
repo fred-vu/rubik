@@ -1,0 +1,163 @@
+---
+title: "Rubik — Ruby Terminal Kodlama Ajanı"
+description: "Bellek içi sanal tampon, hibrit AST zekâsı, canlı LSP teşhisleri ve spatiotemporal çalışma zamanına sahip Ruby terminal kodlama ajanı ve etkileşimli REPL."
+lang: tr
+doc_id: home
+---
+
+<section class="hero">
+  <div class="hero-copy">
+    <div class="hero-badge">Ruby 3.4+ · MIT · v<%= h(@config[:project_version]) %></div>
+    <h1 class="hero-title">Ajanla kod yaz.<br><span class="accent">Diske inmeden</span> değişiklikleri incele.</h1>
+    <p class="hero-subtitle">
+      Rubik, Ruby ile yazılmış bir terminal kodlama ajanı ve etkileşimli REPL'dir.
+      LLM'inizi çalışma alanı araçlarına, hibrit AST zekâsına ve canlı LSP teşhislerine
+      bağlar; dosya düzenlemelerini bellekteki sanal tamponda incelemeye hazır tutar.
+    </p>
+    <div class="hero-actions">
+      <a class="btn btn-primary" href="<%= url_for('/tr/docs/getting-started/') %>">Hemen Başla</a>
+      <a class="btn btn-secondary" href="<%= url_for('/tr/docs/usage/') %>">Komutları Keşfet</a>
+      <a class="btn btn-secondary" href="<%= h(@config[:repo_url]) %>" target="_blank" rel="noopener noreferrer">GitHub</a>
+    </div>
+  </div>
+
+  <div class="hero-terminal" aria-label="Hızlı başlangıç terminal örneği">
+    <div class="terminal-bar" aria-hidden="true">
+      <span class="terminal-dot"></span>
+      <span class="terminal-dot"></span>
+      <span class="terminal-dot"></span>
+      <span class="terminal-title">shell · hızlı başlangıç</span>
+    </div>
+    <pre><code><span class="term-comment"># Kur ve başlat</span>
+<span class="term-prompt">$ </span><span class="term-cmd">gem install rubik</span>
+<span class="term-prompt">$ </span><span class="term-cmd">export OPENROUTER_API_KEY="your-key"</span>
+<span class="term-prompt">$ </span><span class="term-cmd">rubik</span>
+
+<span class="term-comment"># Sağlayıcı bağla ve değişiklikleri incele</span>
+<span class="term-out">rubik (my_project) [main] &gt;</span> !connect
+<span class="term-out">rubik (my_project) [main] &gt;</span> !diff
+<span class="term-out">rubik (my_project) [main] &gt;</span> !apply</code></pre>
+  </div>
+</section>
+
+<section class="section">
+  <div class="section-header">
+    <div class="section-eyebrow">İş Akışı</div>
+    <h2 class="section-title">İstemden diske kontrollü döngü</h2>
+    <p class="section-desc">
+      <code>require "rubik"</code> ile çalışma zamanını uygulamanıza gömün veya Linux,
+      macOS ve Windows'ta etkileşimli REPL'i kullanın.
+    </p>
+  </div>
+
+  <div class="workflow-strip">
+    <div class="workflow-step">
+      <div class="step-num">01</div>
+      <strong>Kur ve Bağla</strong>
+      <span><code>rubik connect</code> sihirbazını veya OS sır deposu destekli <code>!provider add</code> komutunu kullanın.</span>
+    </div>
+    <div class="workflow-step">
+      <div class="step-num">02</div>
+      <strong>Bellekte Tut</strong>
+      <span>Model yazımları <code>Rubik::Buffer::Manager</code> tamponunda bekler; diske doğrudan yazılmaz.</span>
+    </div>
+    <div class="workflow-step">
+      <div class="step-num">03</div>
+      <strong><code>!diff</code> ile İncele</strong>
+      <span>Renkli unified diff çıktısını ve canlı LSP derleyici teşhislerini birlikte görün.</span>
+    </div>
+    <div class="workflow-step">
+      <div class="step-num">04</div>
+      <strong>Uygula veya Geri Al</strong>
+      <span><code>!apply</code> ile dosya bazında yazın ya da <code>!undo</code> ile bekleyen düzenlemeleri geri alın.</span>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="section-header">
+    <div class="section-eyebrow">Öne Çıkanlar</div>
+    <h2 class="section-title">Denetim, şeffaflık ve genişletilebilirlik için tasarlandı</h2>
+    <p class="section-desc">
+      Uzun kodlama oturumları için gerekli tüm yetenekler, neyin değiştiğini gözden kaçırmadan.
+    </p>
+  </div>
+
+  <div class="feature-grid">
+    <article class="feature-card">
+      <div class="feature-tag">Çekirdek</div>
+      <h3>Bellek İçi Sanal Tampon</h3>
+      <p>
+        Düzenlemeler anlık görüntü geçmişi, renkli <code>!diff</code> görünümü,
+        uygulama kurtarma günlüğü (<code>ApplyIntentLog</code>, anlık görüntü deposu bağlıyken) ve <code>!undo</code> ile yönetilir.
+      </p>
+    </article>
+
+    <article class="feature-card">
+      <div class="feature-tag">Modeller</div>
+      <h3>Çoklu Sağlayıcı ve Rol Yönlendirme</h3>
+      <p>
+        Anthropic, OpenAI, OpenAI uyumlu uç noktalar veya yerel Ollama bağlayın;
+        <code>default</code>, <code>fast</code> ve <code>advanced</code> rolleriyle yönlendirme yapın.
+      </p>
+    </article>
+
+    <article class="feature-card">
+      <div class="feature-tag">Kod Zekâsı</div>
+      <h3>Hibrit AST ve Canlı LSP</h3>
+      <p>
+        Ruby'yi Prism, Python/Go/Rust/TS/JS/C/C++/Zig dillerini Tree-Sitter ayrıştırır.
+        Dil sunucuları düzenleme sonrası canlı teşhis döndürür.
+      </p>
+    </article>
+
+    <article class="feature-card">
+      <div class="feature-tag">Güvenlik</div>
+      <h3>Denetimli Komutlar ve Sandbox</h3>
+      <p>
+        Bash ve PowerShell komutları 200 CLI kuralıyla AST düzeyinde taranır.
+        İsteğe bağlı Bubblewrap, Docker veya Podman yalıtımı desteklenir.
+      </p>
+    </article>
+
+    <article class="feature-card">
+      <div class="feature-tag">Çalışma Zamanı</div>
+      <h3>Spatiotemporal Birleştirilebilirlik</h3>
+      <p>
+        Her çalışma zamanı etkisi LIFO temizleme tersiyle (<code>on_dispose</code>) eşleşir;
+        süreci yeniden başlatmadan eklenti yükleme ve canlı onarım akışlarını destekler.
+      </p>
+    </article>
+
+    <article class="feature-card">
+      <div class="feature-tag">Uzun Oturumlar</div>
+      <h3>Hedefler, Eklentiler ve MCP</h3>
+      <p>
+        <code>!goal</code> ile hedefleri takip edin, <code>!prune</code> ile bağlamı budayın,
+        Ruby eklentileri yazın ve harici stdio MCP sunucuları bağlayın.
+      </p>
+    </article>
+  </div>
+
+  <div class="safety-note">
+    <strong>Güvenlik notu:</strong> Tamponlanmış dosya değişikliklerinde elle onay istemek için
+    <code>buffer.auto_apply: manual</code> ve <code>buffer.model_can_apply: false</code> ayarlarını kullanın.
+    Bu ayarlar yalnızca dosya yazımlarını denetler; OS sandbox varsayılan olarak kapalıdır.
+  </div>
+</section>
+
+<section class="section">
+  <div class="cta-panel">
+    <div>
+      <h2>İlk oturumunuza hazır mısınız?</h2>
+      <p>
+        Kurulum, sağlayıcı ayarları, tamponlu diff incelemesi, yapılandırma şablonları
+        ve Rubik'in spatiotemporal mimarisini adım adım keşfedin.
+      </p>
+    </div>
+    <div class="hero-actions">
+      <a class="btn btn-primary" href="<%= url_for('/tr/docs/getting-started/') %>">Başlangıç Rehberi</a>
+      <a class="btn btn-secondary" href="<%= url_for('/tr/docs/architecture/') %>">Mimari Belgesi</a>
+    </div>
+  </div>
+</section>
