@@ -52,6 +52,10 @@ class TestLightweightEntrypoints < Minitest::Test
       allowed: ["subagent_contract", "text", "platform", "core"],
       forbidden: ["llm", "config", "orchestrator", "tools", "repl", "ui", "prompt", "security", "storage", "buffer", "context", "runtime", "lsp", "plugin", "mcp"],
       max_files: 50
+    },
+    "rubik/shell_sync" => {
+      allowed: ["core", "platform"],
+      max_files: 15
     }
   }.transform_values { |spec| spec.transform_values(&:freeze).freeze }.freeze
 
@@ -91,6 +95,10 @@ class TestLightweightEntrypoints < Minitest::Test
     assert_entrypoint_footprint("rubik/subagent_contract")
   end
 
+  def test_shell_sync_entrypoint_load_footprint
+    assert_entrypoint_footprint("rubik/shell_sync")
+  end
+
   private
 
   def assert_entrypoint_footprint(entrypoint)
@@ -100,12 +108,14 @@ class TestLightweightEntrypoints < Minitest::Test
 
     if spec[:allowed]
       unexpected = components - spec[:allowed]
+
       assert_empty unexpected,
                    "#{entrypoint} loaded unexpected components: #{unexpected.inspect} (files: #{loaded.inspect})"
     end
 
     spec.fetch(:forbidden, []).each do |forbidden|
       leaked = loaded.select { |path| component_for(path) == forbidden }
+
       assert_empty leaked, "#{entrypoint} must not load forbidden component #{forbidden}: #{leaked.inspect}"
     end
 
@@ -127,7 +137,7 @@ class TestLightweightEntrypoints < Minitest::Test
 
     stdout, stderr, status = Open3.capture3(RbConfig.ruby, "-I#{LIB_DIR}", "-e", script)
 
-    assert status.success?, "subprocess failed for #{entrypoint}: #{stderr}"
+    assert_predicate status, :success?, "subprocess failed for #{entrypoint}: #{stderr}"
     JSON.parse(stdout)
   end
 
