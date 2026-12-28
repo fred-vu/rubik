@@ -78,97 +78,103 @@ module Rubik
         return ToolOutput.error("LSP is currently disabled in configuration (enable via '!lsp on').") unless mgr.enabled?
 
         raw_path = (args["file_path"] || args[:file_path] || "").to_s
-        trimmed_path = Rubik::ToolCallId.trim_unicode_whitespace(raw_path)
-        return ToolOutput.error("File path contains invalid encoding.") if trimmed_path.nil?
+        path = Rubik::ToolCallId.trim_unicode_whitespace(raw_path)
+        return ToolOutput.error("File path contains invalid encoding.") if path.nil?
 
-        path = trimmed_path
         bm = effective_buffer_manager
         mgr.sync_buffer_file_if_needed(path, bm) if bm && mgr.respond_to?(:sync_buffer_file_if_needed)
 
-        if path.empty?
-          all = mgr.all_diagnostic_snapshots
-          pending = all.values.count { |snapshot| snapshot[:state] == :pending }
-          # Pull-capable servers (diagnosticProvider) never push
-          # publishDiagnostics; pending-heavy workspaces trigger a bounded
-          # pull refresh (issue #583) instead of reporting "pending" forever.
-          if pending.positive? && mgr.respond_to?(:refresh_pending_diagnostic_snapshots)
-            mgr.refresh_pending_diagnostic_snapshots
-            deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + diagnostic_refresh_timeout
-            loop do
-              all = mgr.all_diagnostic_snapshots
-              pending = all.values.count { |snapshot| snapshot[:state] == :pending }
-              break if pending.zero? || Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
-
-              sleep 0.05
-            end
-          end
-          total_issues = all.values.sum { |snapshot| snapshot[:diagnostics].size }
-          unversioned = all.values.count { |snapshot| snapshot[:state] == :unversioned }
-          if total_issues.zero?
-            if pending.positive?
-              "LSP analysis pending for #{pending} workspace file(s); no clean result is available yet."
-            elsif unversioned.positive?
-              "No diagnostics were reported for #{unversioned} workspace file(s), but the server omitted document versions; freshness is unverified."
-            elsif all.empty?
-              "No active LSP diagnostics have been published for open workspace documents."
-            else
-              "No LSP diagnostics were reported for #{all.size} analyzed workspace file(s)."
-            end
-          else
-            lines = ["=== Active Workspace LSP Diagnostics (#{total_issues} issue(s)) ==="]
-            all.each do |fpath, snapshot|
-              diags = snapshot[:diagnostics]
-              next if diags.empty?
-
-              freshness = if snapshot[:state] == :pending
-                            "PENDING; previous results may be stale"
-                          else
-                            (snapshot[:state] == :unversioned ? "VERSION UNVERIFIED" : "current")
-                          end
-              lines << "\nFile: #{fpath} (#{diags.size}; #{freshness}):"
-              diags.each do |d|
-                sev = Rubik::Text::LSPSeverity.display(d["severity"])
-                start_line = (d.dig("range", "start", "line") || 0) + 1
-                lines << "  • [#{sev}] Line #{start_line}: #{d['message']}"
-              end
-            end
-            lines.join("\n")
-          end
-        else
-          snapshot = if mgr.respond_to?(:wait_for_diagnostics)
-                       mgr.wait_for_diagnostics(path, timeout: diagnostic_refresh_timeout)
-                     else
-                       mgr.diagnostics_snapshot_for(path)
-                     end
-          diags = snapshot[:diagnostics]
-          if diags.empty?
-            message = case snapshot[:state]
-                      when :pending then "LSP analysis is pending for '#{path}'; no clean result is available yet."
-                      when :unversioned then "No LSP diagnostics were reported for '#{path}', but the server omitted document versions; freshness is unverified."
-                      when :fresh then "No LSP diagnostics or errors for '#{path}'."
-                      else "No LSP diagnostic result is available for '#{path}'."
-                      end
-            append_buffer_tip(message, path)
-          else
-            freshness = if snapshot[:state] == :pending
-                          "pending; previous results may be stale"
-                        else
-                          (snapshot[:state] == :unversioned ? "version unverified" : "current")
-                        end
-            lines = ["=== LSP Diagnostics for #{path} (#{diags.size} issue(s); #{freshness}) ==="]
-            diags.each do |d|
-              sev = Rubik::Text::LSPSeverity.display(d["severity"])
-              range = d["range"] || {}
-              start_line = (range.dig("start", "line") || 0) + 1
-              start_char = (range.dig("start", "character") || 0) + 1
-              lines << "  • [#{sev}] Line #{start_line}:#{start_char} - #{d['message']}"
-            end
-            lines.join("\n")
-          end
-        end
+        path.empty? ? workspace_diagnostics(mgr) : file_diagnostics(mgr, path)
       end
 
       private
+
+      def workspace_diagnostics(mgr)
+        all = refresh_workspace_snapshots(mgr)
+        pending = all.values.count { |snapshot| snapshot[:state] == :pending }
+        total_issues = all.values.sum { |snapshot| snapshot[:diagnostics].size }
+        return format_workspace_diagnostics(all, total_issues) if total_issues.positive?
+
+        unversioned = all.values.count { |snapshot| snapshot[:state] == :unversioned }
+        if pending.positive?
+          "LSP analysis pending for #{pending} workspace file(s); no clean result is available yet."
+        elsif unversioned.positive?
+          "No diagnostics were reported for #{unversioned} workspace file(s), but the server omitted document versions; freshness is unverified."
+        elsif all.empty?
+          "No active LSP diagnostics have been published for open workspace documents."
+        else
+          "No LSP diagnostics were reported for #{all.size} analyzed workspace file(s)."
+        end
+      end
+
+      def refresh_workspace_snapshots(mgr)
+        all = mgr.all_diagnostic_snapshots
+        pending = all.values.count { |snapshot| snapshot[:state] == :pending }
+        return all unless pending.positive? && mgr.respond_to?(:refresh_pending_diagnostic_snapshots)
+
+        mgr.refresh_pending_diagnostic_snapshots
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + diagnostic_refresh_timeout
+        loop do
+          all = mgr.all_diagnostic_snapshots
+          pending = all.values.count { |snapshot| snapshot[:state] == :pending }
+          break if pending.zero? || Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+
+          sleep 0.05
+        end
+        all
+      end
+
+      def format_workspace_diagnostics(all, total_issues)
+        lines = ["=== Active Workspace LSP Diagnostics (#{total_issues} issue(s)) ==="]
+        all.each do |fpath, snapshot|
+          diags = snapshot[:diagnostics]
+          next if diags.empty?
+
+          lines << "\nFile: #{fpath} (#{diags.size}; #{freshness_label(snapshot[:state], uppercase: true)}):"
+          diags.each do |d|
+            sev = Rubik::Text::LSPSeverity.display(d["severity"])
+            start_line = (d.dig("range", "start", "line") || 0) + 1
+            lines << "  • [#{sev}] Line #{start_line}: #{d['message']}"
+          end
+        end
+        lines.join("\n")
+      end
+
+      def file_diagnostics(mgr, path)
+        snapshot = if mgr.respond_to?(:wait_for_diagnostics)
+                     mgr.wait_for_diagnostics(path, timeout: diagnostic_refresh_timeout)
+                   else
+                     mgr.diagnostics_snapshot_for(path)
+                   end
+        diags = snapshot[:diagnostics]
+        if diags.empty?
+          message = case snapshot[:state]
+                    when :pending then "LSP analysis is pending for '#{path}'; no clean result is available yet."
+                    when :unversioned then "No LSP diagnostics were reported for '#{path}', but the server omitted document versions; freshness is unverified."
+                    when :fresh then "No LSP diagnostics or errors for '#{path}'."
+                    else "No LSP diagnostic result is available for '#{path}'."
+                    end
+          return append_buffer_tip(message, path)
+        end
+
+        lines = ["=== LSP Diagnostics for #{path} (#{diags.size} issue(s); #{freshness_label(snapshot[:state])}) ==="]
+        diags.each do |d|
+          sev = Rubik::Text::LSPSeverity.display(d["severity"])
+          range = d["range"] || {}
+          start_line = (range.dig("start", "line") || 0) + 1
+          start_char = (range.dig("start", "character") || 0) + 1
+          lines << "  • [#{sev}] Line #{start_line}:#{start_char} - #{d['message']}"
+        end
+        lines.join("\n")
+      end
+
+      def freshness_label(state, uppercase: false)
+        case state
+        when :pending then uppercase ? "PENDING; previous results may be stale" : "pending; previous results may be stale"
+        when :unversioned then uppercase ? "VERSION UNVERIFIED" : "version unverified"
+        else "current"
+        end
+      end
 
       # Bounded wait after workspace-wide diagnostic pulls (issue #583);
       # reuses lsp.feedback_timeout (config/defaults.rb) so the tool never

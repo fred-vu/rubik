@@ -12,7 +12,7 @@ module Rubik
     # loading would misparse nearly every real skill, and safe_load refuses
     # object deserialization, keeping the open-trust model honest (a skill
     # can never instantiate Ruby objects).
-    class Frontmatter
+    module Frontmatter
       class Error < Rubik::Error; end
 
       # Opening fence must be the first line (spec); the non-greedy body

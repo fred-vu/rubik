@@ -357,17 +357,13 @@ module Rubik
           @stderr_thr = Thread.new do
             while @running && @stderr && !@stderr.closed?
               line = begin
-                @stderr.gets
+                @stderr.gets("\n", 4096)
               rescue IOError, Errno::EBADF
                 nil
               end
               break unless line
 
               line = line.chomp
-              # Cap retained size per line: a newline-less flood must not
-              # turn the diagnostic tail into a memory hog.
-              line = line[0, 4096] if line.length > 4096
-
               @stderr_mutex.synchronize do
                 @stderr_tail << line
                 @stderr_tail.shift while @stderr_tail.length > STDERR_TAIL_LINES

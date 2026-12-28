@@ -26,6 +26,33 @@ module Rubik
       DEFAULT_TIMEOUT = 5
       MAX_OUTPUT_BYTES = 1024 * 1024
 
+      DummyToolContext = Struct.new(:dummy) do
+        undef_method :extend
+        def require(_name) = nil
+        def get(_name, default = nil) = default
+        def has?(_name) = false
+        def satisfied?(_deps) = true
+        def coeffect(_name) = nil
+      end
+
+      CommandOutputView = Struct.new(:out) do
+        def puts(*)
+          out.puts(*)
+        end
+
+        def print(*)
+          out.print(*)
+        end
+
+        def flush
+          out.flush if out.respond_to?(:flush)
+        end
+
+        def coeffect(_name)
+          nil
+        end
+      end
+
       # Child evaluator: reads {code:, args:, mode:} from stdin, calls the
       # handler, prints a single JSON verdict line. Single-quoted heredoc —
       # never interpolated into the parent's source.
@@ -61,6 +88,7 @@ module Rubik
           case payload["mode"]
           when "tool"
             tool_ctx = Struct.new(:dummy) do
+              undef_method :extend
               def require(_name); nil; end
               def get(_name, default = nil); default; end
               def has?(_name); false; end
@@ -76,7 +104,7 @@ module Rubik
             if handler.respond_to?(:arity) && handler.arity == 0
               handler.call
             elsif accepts_ctx
-              handler.call(payload["args"], tool_ctx)
+              handler.call(payload["args"], tool_ctx) unless payload["defer_context_call"]
             else
               handler.call(payload["args"])
             end
@@ -100,6 +128,10 @@ module Rubik
       RUBY
 
       module_function
+
+      def clean_binding
+        Object.new.instance_eval { binding }
+      end
 
       # Parent-side coeffect pre-check. The child's duck-typed context makes
       # require -> nil, so a genuinely absent coeffect would otherwise pass
@@ -182,7 +214,7 @@ module Rubik
       #
       # Returns nil on success, an error-detail String on failure, or
       # :spawn_failed when the child infrastructure is unusable.
-      def run(code, args, guard:, mode: :command, timeout: DEFAULT_TIMEOUT, context: nil)
+      def run(code, args, guard:, mode: :command, timeout: DEFAULT_TIMEOUT, context: nil, defer_context_call: false)
         # Shared gate at the spawn boundary: the duck-typed downgrade (a
         # test-double affordance — production guards always define
         # verify_synthesis_safety!) warns loudly at the single seam instead
@@ -190,8 +222,10 @@ module Rubik
         Rubik::Security::Guard.run_synthesis_gate(guard, code)
         # A genuinely absent coeffect must fail before the child's mocked
         # context can silently satisfy require with nil (issue #1031/#1000).
-        validate_required_coeffects!(code, context)
-        payload = JSON.dump(code: code, args: args || {}, mode: mode.to_s)
+        # When defer_context_call is true, the host invokes the 2-arity handler
+        # directly against the live sealed SynthesizedToolContext instead.
+        validate_required_coeffects!(code, context) unless defer_context_call
+        payload = JSON.dump(code: code, args: args || {}, mode: mode.to_s, defer_context_call: defer_context_call)
         run_subprocess(payload, timeout)
       rescue Rubik::Security::BlockedWriteError => e
         # Must precede the generic rescue: BlockedWriteError is a
@@ -229,40 +263,13 @@ module Rubik
           if handler.respond_to?(:arity) && handler.arity.zero?
             handler.call
           elsif Rubik::Runtime::SynthesizedToolContext.accepts_context?(handler)
-            tool_ctx = if context.nil?
-                         Struct.new(:dummy) do
-                           def require(_name) = nil
-                           def get(_name, default = nil) = default
-                           def has?(_name) = false
-                           def satisfied?(_deps) = true
-                           def coeffect(_name) = nil
-                         end.new
-                       else
-                         Rubik::Runtime::SynthesizedToolContext.wrap(context)
-                       end
+            tool_ctx = context.nil? ? DummyToolContext.new : Rubik::Runtime::SynthesizedToolContext.wrap(context)
             handler.call(args, tool_ctx)
           else
             handler.call(args)
           end
         else
-          command_view = Struct.new(:out) do
-            def puts(*)
-              out.puts(*)
-            end
-
-            def print(*)
-              out.print(*)
-            end
-
-            def flush
-              out.flush if out.respond_to?(:flush)
-            end
-
-            def coeffect(_name)
-              nil
-            end
-          end
-          view = command_view.new(StringIO.new)
+          view = CommandOutputView.new(StringIO.new)
           case handler.arity
           when 1 then handler.call(args)
           when 2 then handler.call(args, view)
