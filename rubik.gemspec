@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "English"
 require_relative "lib/rubik/version"
 
 Gem::Specification.new do |spec|
@@ -17,9 +18,29 @@ Gem::Specification.new do |spec|
   spec.required_ruby_version = ">= 3.4.0"
 
   # Every launcher ships: the .bat/.cmd/.ps1 shims are how Windows users
-  # start the installed executable (#1009).
-  spec.files         = Dir["lib/**/*.{rb,yaml}", "bin/rubik", "bin/rubik.bat", "bin/rubik.cmd", "bin/rubik.ps1",
-                           "README.md", "LICENSE", "CHANGELOG.md", "ATTRIBUTION.md"]
+  # start the installed executable (#1009). Prefer git ls-files so dirty
+  # untracked worktree files never leak into a built gem, falling back to
+  # Dir when .git is absent (e.g. unpacked source tarball).
+  exact_files = [
+    "bin/rubik", "bin/rubik.bat", "bin/rubik.cmd", "bin/rubik.ps1",
+    "README.md", "LICENSE", "CHANGELOG.md", "ATTRIBUTION.md"
+  ]
+  tracked_files = if File.directory?(File.join(__dir__, ".git"))
+                    begin
+                      raw = IO.popen(["git", "ls-files", "-z"], chdir: __dir__, err: File::NULL, &:read)
+                      raw.split("\x0") if $CHILD_STATUS&.success? && raw && !raw.empty?
+                    rescue StandardError
+                      nil
+                    end
+                  end
+  spec.files         = if tracked_files
+                         tracked_files.select do |path|
+                           (exact_files.include?(path) || path.match?(%r{\Alib/.*\.(?:rb|yaml)\z})) &&
+                             File.file?(File.join(__dir__, path))
+                         end
+                       else
+                         Dir["lib/**/*.{rb,yaml}", *exact_files]
+                       end
   spec.bindir        = "bin"
   spec.executables   = ["rubik"]
   spec.require_paths = ["lib"]

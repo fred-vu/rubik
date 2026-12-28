@@ -29,6 +29,41 @@ module Rubik
       # is transparent to them.
       class RegistrationRefusedError < Rubik::Error; end
 
+      OVERLAY_PROC_TOOL_MUTEX = Mutex.new
+      private_constant :OVERLAY_PROC_TOOL_MUTEX
+
+      # Lazily defines a single named BaseTool subclass for proc-based overlay
+      # tools without adding a load-time runtime -> tools require edge.
+      def self.overlay_proc_tool_class
+        return const_get(:OverlayProcTool) if const_defined?(:OverlayProcTool, false)
+
+        OVERLAY_PROC_TOOL_MUTEX.synchronize do
+          return const_get(:OverlayProcTool) if const_defined?(:OverlayProcTool, false)
+
+          klass = Class.new(Rubik::Tools::BaseTool) do
+            def initialize(name:, description:, risk:, params_schema:, handler:, runtime_context:)
+              super(name: name, description: description, risk: risk,
+                    maestro_blocked: [:write, :execute].include?(risk), params_schema: params_schema)
+              @handler = handler
+              @runtime_context = runtime_context
+            end
+
+            def execute(args = {}, ctx = nil)
+              if @handler.respond_to?(:arity) && @handler.arity.zero?
+                @handler.call
+              elsif Rubik::Runtime::SynthesizedToolContext.accepts_context?(@handler)
+                effective_ctx = ctx || @runtime_context || Rubik::Runtime::Context.new
+                sealed_ctx = Rubik::Runtime::SynthesizedToolContext.wrap(effective_ctx)
+                @handler.call(args, sealed_ctx)
+              else
+                @handler.call(args)
+              end
+            end
+          end
+          const_set(:OverlayProcTool, klass)
+        end
+      end
+
       attr_reader :root_dir, :home_dir
 
       COMMAND_SENTINEL = OverlayKinds::COMMAND_SENTINEL
@@ -134,76 +169,10 @@ module Rubik
 
       def eval_command(shell, cmd_name, code, scope)
         description = @kinds.overlay_description(code, scope, "command")
-
-        proc_handler = if handler_literal?(code)
-                         overlay_eval(code)
-                       else
-                         # Sealed default (issue #398): a bare body (no proc marker)
-                         # used to be wrapped into the legacy 3-arity raw-shell shape;
-                         # it is now wrapped into a SEALED 2-arity handler so default
-                         # saves land on the SynthesizedCommandContext deny-list path
-                         # below. The body's `output` channel is preserved — bound per
-                         # invocation to the sealed context's output view, inside the
-                         # wrapper's own scope (lambda-local, no shared binding
-                         # mutation, clean_eval_binding isolation unchanged). `shell`
-                         # is deliberately NOT bound: bare bodies referencing it now
-                         # raise NameError — the intended hardening; the documented
-                         # migration is authoring an explicit 3-arity proc (the
-                         # operator-trusted escape hatch in the dispatch else branch).
-                         overlay_eval("->(args, ctx) {\noutput = ctx.respond_to?(:out) ? ctx.out : nil\n#{code}\n}")
-                       end
+        proc_handler = compile_command_handler(code)
 
         registered = shell.register_command(cmd_name, description: "#{description} [#{scope}]", custom: true) do |args, ctx|
-          if proc_handler.arity == 1
-            proc_handler.call(args)
-          elsif raw_shell_handler?(proc_handler)
-            # Trust model (issue #398): this branch serves EXPLICITLY authored
-            # 3-arity handlers only — bare-body saves are sealed by the default
-            # wrap above. Such a handler receives the RAW interactive
-            # CommandContext/shell (`guard`, `config`, `sandbox_runner`,
-            # `buffer_manager`, etc. reachable), so the SealedCoeffects
-            # deny-list does NOT apply here. That is the operator-trusted
-            # bootstrap contract, anchored to the same trust vocabulary as the
-            # eval sites above: guard-checked at synthesis (or bootstrap
-            # acceptance) AND disk hash verified against the manifest
-            # (verify_integrity), with RUBIK_TRUST_OVERLAYS=1 as the blanket
-            # operator override. Authoring a 3-arity proc remains the
-            # deliberate escape hatch — it must stay an explicit act.
-            out_ctx = if ctx
-                        ctx
-                      elsif shell.respond_to?(:command_context)
-                        Rubik::Log.warn(:overlay, "[rubik] overlay command invoked without a dispatch CommandContext") unless ENV["RUBIK_TEST"]
-                        shell.command_context
-                      else
-                        shell.output
-                      end
-            proc_handler.call(args, out_ctx.respond_to?(:out) ? out_ctx.out : out_ctx, shell)
-          else
-            # Sealed path for 2-arity AND variadic handlers. A splat/kwargs
-            # proc can report arity -3 but is not the explicit 3-required-
-            # positional escape hatch, so it must never receive the raw shell.
-            Rubik::Log.warn(:overlay, "[rubik] overlay command invoked without a dispatch CommandContext") unless ctx || ENV["RUBIK_TEST"]
-            sealed_ctx = if ctx.is_a?(Rubik::REPL::SynthesizedCommandContext)
-                           ctx
-                         else
-                           output_io = if ctx.respond_to?(:out)
-                                         ctx.out
-                                       elsif ctx
-                                         ctx
-                                       elsif shell.respond_to?(:output)
-                                         shell.output
-                                       else
-                                         $stdout
-                                       end
-                           runtime_ctx = if shell.respond_to?(:runtime_manager)
-                                           shell.runtime_manager&.context
-                                         elsif ctx.respond_to?(:runtime_manager)
-                                           ctx.runtime_manager&.context
-                                         end
-                           Rubik::REPL::SynthesizedCommandContext.new(output: output_io, coeffects: runtime_ctx || {})
-                         end
-            proc_handler.call(args, sealed_ctx)
-          end
+          dispatch_command_handler(proc_handler, args, ctx, shell)
         end
         # register_command, built-in çakışmasında sessizce false döner; red,
         # load_all'un [OVERLAY] yoluna düşsün ve loaded listesi doğru kalsın.
@@ -235,60 +204,79 @@ module Rubik
 
       def eval_tool(name, code, scope, runtime_manager: nil, runtime_context: nil)
         description = @kinds.overlay_description(code, scope, "tool")
-
-        schema_match = code.match(/# Schema:\s*(.*)/)
-        schema = if schema_match
-                   begin
-                     JSON.parse(schema_match[1])
-                   rescue JSON::ParserError
-                     # A malformed schema silently claiming "no arguments"
-                     # hides real overlay bugs; keep loading (the tool is
-                     # hash-verified) but say so.
-                     Rubik::Log.warn(:overlay, "[rubik] overlay tool '#{name}' has a malformed '# Schema:' header; treating as no-arg schema")
-                     {}
-                   end
-                 else
-                   {}
-                 end
-
-        risk_match = code.match(/# Risk:\s*(.*)/)
-        risk = risk_match ? risk_match[1].strip.to_sym : :execute
-        # Hand-authored overlays may carry non-enum risk words; the
-        # Declaration seam validates read/write/execute, so clamp
-        # conservatively (execute = the most-guarded class) instead of
-        # dropping the tool at load.
-        risk = :execute unless [:read, :write, :execute].include?(risk)
-
+        schema = parse_tool_schema(name, code)
+        risk = parse_tool_risk(code)
         evaluated = overlay_eval(code)
+
         if evaluated.is_a?(Class) && evaluated < Rubik::Tools::BaseTool
           evaluated.new
         elsif evaluated.respond_to?(:call)
-          runtime_mgr = runtime_manager || @runtime_manager
-          runtime_ctx = runtime_context || @runtime_context || (runtime_mgr&.context if runtime_mgr.respond_to?(:context)) || Rubik::Runtime::Context.new
-          Class.new(Rubik::Tools::BaseTool) do
-            define_method(:initialize) do
-              super(name: name, description: "#{description} [#{scope}]", risk: risk,
-                    maestro_blocked: [:write, :execute].include?(risk), params_schema: schema)
-              @handler = evaluated
-              @runtime_context = runtime_ctx
-            end
-
-            define_method(:execute) do |args = {}, ctx = nil|
-              if @handler.respond_to?(:arity) && @handler.arity.zero?
-                @handler.call
-              elsif Rubik::Runtime::SynthesizedToolContext.accepts_context?(@handler)
-                effective_ctx = ctx || @runtime_context || Rubik::Runtime::Context.new
-                sealed_ctx = Rubik::Runtime::SynthesizedToolContext.wrap(effective_ctx)
-                @handler.call(args, sealed_ctx)
-              else
-                @handler.call(args)
-              end
-            end
-          end.new
+          self.class.overlay_proc_tool_class.new(
+            name: name,
+            description: "#{description} [#{scope}]",
+            risk: risk,
+            params_schema: schema,
+            handler: evaluated,
+            runtime_context: resolve_tool_runtime_context(runtime_manager, runtime_context)
+          )
         end
       end
 
       private
+
+      # Sealed default (issue #398): bare bodies are wrapped into a sealed
+      # 2-arity handler binding `output` from `ctx.out` without exposing `shell`.
+      def compile_command_handler(code)
+        return overlay_eval(code) if handler_literal?(code)
+
+        overlay_eval("->(args, ctx) {\noutput = ctx.respond_to?(:out) ? ctx.out : nil\n#{code}\n}")
+      end
+
+      def dispatch_command_handler(proc_handler, args, ctx, shell)
+        if proc_handler.arity == 1
+          proc_handler.call(args)
+        elsif raw_shell_handler?(proc_handler)
+          # Explicit 3-required-positional operator-trusted escape hatch (issue #398).
+          out_ctx = resolve_raw_command_output(ctx, shell)
+          proc_handler.call(args, out_ctx.respond_to?(:out) ? out_ctx.out : out_ctx, shell)
+        else
+          # Sealed path for 2-arity and variadic handlers.
+          Rubik::Log.warn(:overlay, "[rubik] overlay command invoked without a dispatch CommandContext") unless ctx || ENV["RUBIK_TEST"]
+          sealed_ctx = Rubik::Runtime::SynthesizedCommandContext.wrap(ctx, shell: shell)
+          proc_handler.call(args, sealed_ctx)
+        end
+      end
+
+      def resolve_raw_command_output(ctx, shell)
+        return ctx if ctx
+        return shell.output unless shell.respond_to?(:command_context)
+
+        Rubik::Log.warn(:overlay, "[rubik] overlay command invoked without a dispatch CommandContext") unless ENV["RUBIK_TEST"]
+        shell.command_context
+      end
+
+      def parse_tool_schema(name, code)
+        schema_match = code.match(/# Schema:\s*(.*)/)
+        return {} unless schema_match
+
+        JSON.parse(schema_match[1])
+      rescue JSON::ParserError
+        Rubik::Log.warn(:overlay, "[rubik] overlay tool '#{name}' has a malformed '# Schema:' header; treating as no-arg schema")
+        {}
+      end
+
+      def parse_tool_risk(code)
+        risk_match = code.match(/# Risk:\s*(.*)/)
+        risk = risk_match ? risk_match[1].strip.to_sym : :execute
+        [:read, :write, :execute].include?(risk) ? risk : :execute
+      end
+
+      def resolve_tool_runtime_context(runtime_manager, runtime_context)
+        runtime_mgr = runtime_manager || @runtime_manager
+        runtime_context || @runtime_context ||
+          (runtime_mgr&.context if runtime_mgr.respond_to?(:context)) ||
+          Rubik::Runtime::Context.new
+      end
 
       # A bare body containing the word "proc" (e.g. "processing") must stay
       # on the sealed path; only a trailing lambda/proc literal is an explicit

@@ -2,8 +2,7 @@
 # frozen_string_literal: true
 
 $LOAD_PATH.unshift File.expand_path("../lib", __dir__)
-require "rubik"
-require "rubik/cli/workspace_trust"
+require "rubik/version"
 require "optparse"
 
 # Global SIGINT safety net. The REPL installs its own "INT" handler while
@@ -24,6 +23,7 @@ options = {}
 # the wizard writes global-scope config only, --project stays an explicit flag.
 if ARGV.first == "connect"
   ARGV.shift
+  require "rubik"
   require "rubik/cli/connect"
   exit(Rubik::CLI::Connect.run(argv: ARGV))
 end
@@ -46,6 +46,7 @@ OptionParser.new do |opts|
   end
 
   opts.on("--list-sessions", "List all past sessions for current workspace") do
+    require "rubik/session"
     sessions = Rubik::Session::Manager.list_sessions(Dir.pwd)
     if sessions.empty?
       puts "No recorded sessions found for #{Dir.pwd}."
@@ -75,6 +76,9 @@ OptionParser.new do |opts|
     ENV["CLICOLOR_FORCE"] = "1"
   end
 end.parse!
+
+require "rubik"
+require "rubik/cli/workspace_trust"
 
 Rubik::CLI::WorkspaceTrust.trust!(Dir.pwd) if options[:trust]
 

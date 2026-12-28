@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "fileutils"
 require "securerandom"
 
 require_relative "../errors"
@@ -33,76 +34,24 @@ module Rubik
         dir = File.dirname(target_path)
         FileUtils.mkdir_p(dir) unless File.directory?(dir)
 
-        # Preserve the target's permission bits (issue #543): File.open creates
-        # a 0644 temp file and rename keeps the temp's mode, so overwriting a
-        # 0600 secret would expose it and a 0755 script would lose +x. Capture
-        # the mode before writing and carry it onto the temp file before rename.
-        existing_mode = begin
-          stat = File.stat(target_path)
-          stat.mode & 0o7777 if stat.file?
-        rescue Errno::ENOENT
-          nil
-        end
-
-        # O_EXCL refuses a pre-placed path (including a symlink) instead of
-        # following it, and the random suffix makes the temp name unpredictable.
-        # Together they close the TOCTOU/symlink redirection of issue #543.
+        existing_mode = existing_file_mode(target_path)
         tmp_file = "#{target_path}.tmp.#{::Process.pid}.#{SecureRandom.hex(12)}"
         created = false
 
         begin
-          # Mode 0o600 keeps the in-flight temp private until the final chmod.
           File.open(tmp_file, File::WRONLY | File::CREAT | File::EXCL | File::BINARY, 0o600) do |f|
             created = true
-            f.write(content)
-            f.flush
-            begin
-              f.fsync
-            rescue StandardError, ScriptError => e
-              # Issue #811 step 2 (fail-closed): the old swallow reported a
-              # successful atomic write on filesystems that cannot fsync.
-              # The target is untouched here (the rename has not run) and
-              # the ensure block below still removes our temp file; callers
-              # now see DurabilityError and choose to abort or to log and
-              # continue.
-              raise DurabilityError.new(target_path, e)
-            end
+            write_and_fsync_io(f, target_path, content)
           end
-
           File.chmod(existing_mode, tmp_file) if existing_mode
-
-          # Atomic replace: rename tmp_file -> target_path without unlinking first
-          # (closing TOCTOU). Retry for Windows transient locks.
-          retries = 3
-          begin
-            File.rename(tmp_file, target_path)
-          rescue SystemCallError => e
-            if retries.positive?
-              retries -= 1
-              sleep 0.02
-              retry
-            end
-            debug_warn("atomic_write failed for #{target_path}: #{e.class}: #{e.message}")
-            raise
-          end
-
-          # Issue #811 step 1: a rename is atomic but not durable — ext4/btrfs
-          # reorder can roll the directory entry back after this call returned
-          # successfully. Force the containing directory to disk BEFORE the
-          # ensure below unlinks the temp file. Best-effort by design (see
-          # fsync_parent_directory): only the data fsync above carries the
-          # fail-closed contract.
+          rename_with_retry(tmp_file, target_path)
+          # Issue #811 step 1: force the containing directory to disk BEFORE the
+          # ensure below unlinks the temp file (best-effort by design).
           fsync_parent_directory(target_path)
         ensure
           # Only remove the temp file we created; never delete a pre-placed
           # path (e.g. an attacker's symlink) that made O_EXCL fail.
-          if created
-            begin
-              FileUtils.rm_f(tmp_file)
-            rescue StandardError, ScriptError
-              nil
-            end
-          end
+          cleanup_temp_file(tmp_file) if created
         end
       end
 
@@ -123,7 +72,7 @@ module Rubik
         Rubik::Log.debug(:platform,
                          "atomic_write: parent-directory fsync unsupported for #{target_path} (#{e.class}); " \
                          "rename entry not forced durable")
-      rescue StandardError, ScriptError => e
+      rescue StandardError => e
         Rubik::Log.debug(:platform,
                          "atomic_write: parent-directory fsync failed for #{target_path} " \
                          "(#{e.class}: #{e.message}); rename entry not forced durable")
@@ -141,6 +90,50 @@ module Rubik
       # shifts its digest once and then stays stable.
       def read_text(path)
         Rubik::Platform.safe_utf8(File.read(path, encoding: "UTF-8"))
+      end
+
+      private
+
+      # Preserve the target's permission bits (issue #543): File.open creates
+      # a 0644 temp file and rename keeps the temp's mode.
+      def existing_file_mode(target_path)
+        stat = File.stat(target_path)
+        stat.mode & 0o7777 if stat.file?
+      rescue Errno::ENOENT
+        nil
+      end
+
+      def write_and_fsync_io(io, target_path, content)
+        io.write(content)
+        io.flush
+        begin
+          io.fsync
+        rescue StandardError, NotImplementedError => e
+          raise DurabilityError.new(target_path, e)
+        end
+      end
+
+      # Atomic replace without unlinking first (closing TOCTOU), with brief
+      # retries for Windows transient locks.
+      def rename_with_retry(tmp_file, target_path)
+        retries = 3
+        begin
+          File.rename(tmp_file, target_path)
+        rescue SystemCallError => e
+          if retries.positive?
+            retries -= 1
+            sleep 0.02
+            retry
+          end
+          Rubik::Log.debug(:platform, "atomic_write failed for #{target_path}: #{e.class}: #{e.message}")
+          raise
+        end
+      end
+
+      def cleanup_temp_file(tmp_file)
+        FileUtils.rm_f(tmp_file)
+      rescue StandardError
+        nil
       end
     end
   end

@@ -35,6 +35,25 @@ class TestConcurrencyIoReadiness < Minitest::Test
     reactor&.shutdown
   end
 
+  def test_dispatch_ready_combines_readable_and_writable_bits_for_same_io
+    reactor = Rubik::Concurrency::EventLoop.new
+    io = Object.new
+    observed = []
+    waiter = Fiber.new(blocking: false) do
+      observed << reactor.wait_io(io, IO::READABLE | IO::WRITABLE, nil)
+    end
+    waiter.resume
+
+    reactor.send(:dispatch_ready, [io], [io])
+    reactor.send(:run_batch)
+
+    assert_equal [IO::READABLE | IO::WRITABLE], observed
+    refute waiter.alive?
+  ensure
+    reactor&.instance_variable_get(:@io_waiters)&.clear
+    reactor&.shutdown
+  end
+
   def test_select_watches_only_registered_readiness_directions
     reactor = Rubik::Concurrency::EventLoop.new
     reader = Object.new

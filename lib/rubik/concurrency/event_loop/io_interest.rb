@@ -109,8 +109,10 @@ module Rubik
         end
 
         def dispatch_ready(ready_read, ready_write)
-          ready_read.each { |io| wake_io(io, READABLE) }
-          ready_write.each { |io| wake_io(io, WRITABLE) }
+          ready_masks = Hash.new(0)
+          ready_read.each { |io| ready_masks[io] |= READABLE }
+          ready_write.each { |io| ready_masks[io] |= WRITABLE }
+          ready_masks.each { |io, mask| wake_io(io, mask) }
         end
 
         def wake_io(io, events)

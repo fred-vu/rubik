@@ -108,6 +108,7 @@ module Rubik
         # allowlist of the injected session guard.
         @guard = guard || Rubik::Security::Guard.new
         @context = context
+        @context_dispose_handle = nil
         @root_dir = File.expand_path(root_dir)
         @max_buffer_lines = max_buffer_lines
         @init = init
@@ -116,6 +117,7 @@ module Rubik
       end
 
       def context=(ctx)
+        unbind_context
         @context = ctx
         bind_context(@context)
       end
@@ -126,17 +128,9 @@ module Rubik
 
         @guard.verify_command_safety!(cmd_str)
 
-        # Each task carries its OWN child context, never the shared runtime
-        # root: Kernel::Init#reap_dead_units! disposes a dead unit's context
-        # by contract, so a root-carried ProcessUnit tears the whole runtime
-        # down when the task terminates (services wiped, every subagent
-        # cascade-killed) and the REPL then fails every turn with
-        # ContextDisposedError on the next root extend. Non-Rubik duck-typed
-        # hosts pass through unchanged (their #extend is Module#extend).
-        # A scope created by this extend is manager-owned (issue #763): once
-        # the task is terminal and no Init unit owns it, the completion
-        # watcher disposes it so the parent's child bookkeeping returns to
-        # baseline instead of leaking one undisposed child per task.
+        # Each task gets its own child context (never the shared runtime root,
+        # which Kernel::Init#reap_dead_units! would tear down on exit). Manager-
+        # owned scopes are disposed by the completion watcher (issue #763).
         parent_ctx = ctx || @context
         owned_scope = parent_ctx.is_a?(Rubik::Runtime::Context)
         target_ctx = owned_scope ? parent_ctx.extend : parent_ctx
@@ -243,6 +237,7 @@ module Rubik
       def dispose
         kill_all
       ensure
+        unbind_context
         self.class.unregister_instance(self)
       end
 
@@ -335,12 +330,17 @@ module Rubik
         end
       end
 
-      # A disposed context ends the manager: kill its children and leave
-      # the exit sweep instead of being held strongly forever.
+      def unbind_context
+        return unless @context_dispose_handle && @context.respond_to?(:unregister_disposable)
+
+        @context.unregister_disposable(@context_dispose_handle)
+        @context_dispose_handle = nil
+      end
+
       def bind_context(ctx)
         return unless ctx.respond_to?(:on_dispose)
 
-        ctx.on_dispose { dispose }
+        @context_dispose_handle = ctx.on_dispose { dispose }
       end
     end
   end

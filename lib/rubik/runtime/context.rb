@@ -203,7 +203,7 @@ module Rubik
       end
 
       def disposed?
-        @disposed
+        @monitor.synchronize { @disposed }
       end
 
       # Internal counterpart of extend: a disposed child removes itself and
@@ -320,7 +320,7 @@ module Rubik
       end
 
       def resolve_dmesg
-        d = @services["dmesg"] || resolve("dmesg")
+        d = resolve("dmesg")
         d if d.respond_to?(:log)
       rescue StandardError
         nil
