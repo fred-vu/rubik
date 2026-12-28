@@ -1,0 +1,23 @@
+name: Trigger Docs Deploy
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "README*.md"
+      - "docs/**"
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  trigger:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch deploy-docs workflow on docs-site
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run deploy-docs.yml --ref docs-site
