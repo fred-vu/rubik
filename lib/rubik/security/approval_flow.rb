@@ -14,12 +14,16 @@ module Rubik
     # CommandGate's un-bypassable catastrophic fallback regex before any
     # broker or prompt admission.
     class ApprovalFlow
+      WINDOWS_DIALECTS = ["cmd", "pwsh", "powershell"].freeze
+      private_constant :WINDOWS_DIALECTS
+
       def initialize(approval_broker:, audit:, root_dir_reader:, shell_reader:, verify_fallback_regex:)
         @approval_broker = approval_broker
         @audit = audit
         @root_dir_reader = root_dir_reader
         @shell_reader = shell_reader
         @verify_fallback_regex = verify_fallback_regex
+        @pending_interactive_approval = nil
       end
 
       def workspace_trust_candidate_allowed?(cmd_str, ast = nil)
@@ -79,10 +83,29 @@ module Rubik
       # interactive-capable for exactly this purpose, so ask mode reaches
       # the prompt instead of denying unseen.
       def interactive_input_available?(shell)
-        effective_shell = shell || @shell_reader.call
+        effective_shell = interactive_shell_candidate(shell) || @shell_reader.call
         return true if ApprovalBroker.ui_approval_callback(effective_shell)
 
         effective_shell.respond_to?(:interactive_input?) && effective_shell.interactive_input?
+      end
+
+      # Single-use recall of the most recent interactive approval (#1264):
+      # taken (and cleared) at the next gate entry so only the Windows
+      # cmd/pwsh re-gate of the same execution can consume it.
+      def take_pending_interactive_approval
+        token = @pending_interactive_approval
+        @pending_interactive_approval = nil
+        token
+      end
+
+      # True when +token+ is the pending approval for this exact command,
+      # re-presented under a Windows dialect shell (#1264 re-gate). A
+      # dialect string is a classifier hint, never an interactive shell.
+      def pending_approval_matches?(token, cmd_str, shell)
+        return false if token.nil?
+        return false unless windows_dialect?(shell)
+
+        token == ApprovalBroker.normalize_capability(cmd_str)
       end
 
       # Interactive operator approval gate (Antigravity-style single keypress),
@@ -111,17 +134,19 @@ module Rubik
           return @approval_broker.admit?(cmd_str)
         end
 
-        effective_shell = shell || @shell_reader.call
-        interactive = interactive_input_available?(shell)
+        effective_shell = interactive_shell_candidate(shell) || @shell_reader.call
+        interactive = interactive_input_available?(effective_shell)
 
         if mode == "ask"
           @verify_fallback_regex.call(cmd_str)
-          return @approval_broker.ask(
+          approved = @approval_broker.ask(
             cmd_str,
             interactive: interactive,
             question: "Allow unclassified command execution: '#{display_command(cmd_str)}'?",
             prompt: ApprovalBroker.keypress_prompt(effective_shell)
           )
+          record_pending_interactive_approval!(cmd_str, shell) if approved
+          return approved
         end
 
         # deny: exactly the pre-#809 behaviour (the #805 non-interactive
@@ -137,10 +162,33 @@ module Rubik
         return false unless ["y", "yes"].include?(answer.to_s.downcase)
 
         @audit.log_audit("allowed_command", command: cmd_str, reason: "operator_interactive_approval")
+        record_pending_interactive_approval!(cmd_str, shell)
         true
       end
 
       private
+
+      # A String/Symbol shell: is a classifier dialect ("cmd", "pwsh",
+      # "bash", :powershell), not an interactive shell identity (#1264):
+      # it must never shadow the wired session shell.
+      def interactive_shell_candidate(shell)
+        return nil if shell.nil? || shell.is_a?(String) || shell.is_a?(Symbol)
+
+        shell
+      end
+
+      def windows_dialect?(shell)
+        (shell.is_a?(String) || shell.is_a?(Symbol)) && WINDOWS_DIALECTS.include?(shell.to_s.downcase)
+      end
+
+      # Only an upstream gate precedes a Windows re-gate within the same
+      # execution; a terminal cmd/pwsh gate must never seed a pending
+      # approval that could silently admit the next execution.
+      def record_pending_interactive_approval!(cmd_str, shell)
+        return if windows_dialect?(shell)
+
+        @pending_interactive_approval = ApprovalBroker.normalize_capability(cmd_str)
+      end
 
       def display_command(value)
         Rubik::Security.display_command(value)
