@@ -419,8 +419,8 @@ class TestSandboxDrivers < Minitest::Test
     resolved = { argv: ["echo", "pwsh"], shell: "pwsh", note: nil }
     calls = []
 
-    gate = lambda do |cmd, shell: nil|
-      calls << [cmd, shell]
+    gate = lambda do |cmd, shell: nil, chdir:|
+      calls << [cmd, shell, chdir]
       true
     end
 
@@ -431,7 +431,7 @@ class TestSandboxDrivers < Minitest::Test
         assert_equal "pwsh", res[:shell]
       end
     end
-    assert_equal [["Get-Date -Format yyyy", "pwsh"]], calls,
+    assert_equal [["Get-Date -Format yyyy", "pwsh", @temp_dir]], calls,
                  "pwsh routing must be gated with pwsh grammar, not POSIX"
   end
 
@@ -440,8 +440,8 @@ class TestSandboxDrivers < Minitest::Test
     resolved = { argv: ["echo", "pwsh"], shell: "pwsh", note: nil }
     calls = []
 
-    gate = lambda do |cmd, shell: nil|
-      calls << [cmd, shell]
+    gate = lambda do |cmd, shell: nil, chdir:|
+      calls << [cmd, shell, chdir]
       true
     end
 
@@ -451,7 +451,7 @@ class TestSandboxDrivers < Minitest::Test
         assert res[:ok]
       end
     end
-    assert_equal [["ls env:", "pwsh"]], calls,
+    assert_equal [["ls env:", "pwsh", @temp_dir]], calls,
                  "a verified command is still re-gated with the resolved pwsh shell"
   end
 

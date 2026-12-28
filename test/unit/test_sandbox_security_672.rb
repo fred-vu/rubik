@@ -79,7 +79,7 @@ class TestSandboxSecurity672 < Minitest::Test
 
   def test_direct_driver_callers_still_reverify_command_safety
     guard = Object.new
-    def guard.verify_command_safety!(cmd, shell: nil) # rubocop:disable Lint/UnusedMethodArgument
+    def guard.verify_command_safety!(cmd, shell: nil, chdir: nil) # rubocop:disable Lint/UnusedMethodArgument
       raise Rubik::Security::BlockedWriteError, "blocked by injected guard: #{cmd}"
     end
     driver = Rubik::Sandbox::Driver::ProcessDriver.new(guard: guard)
@@ -171,8 +171,8 @@ class TestSandboxSecurity672 < Minitest::Test
   def test_verified_cmd_commands_are_re_gated_with_cmd_shell
     calls = []
     guard = Object.new
-    guard.define_singleton_method(:verify_command_safety!) do |cmd, shell: nil|
-      calls << [cmd, shell]
+    guard.define_singleton_method(:verify_command_safety!) do |cmd, shell: nil, chdir:|
+      calls << [cmd, shell, chdir]
       raise Rubik::Security::BlockedWriteError, "gate reached"
     end
     driver = Rubik::Sandbox::Driver::ProcessDriver.new(guard: guard)
@@ -186,7 +186,7 @@ class TestSandboxSecurity672 < Minitest::Test
       end
     end
 
-    assert_equal [["dir 'x & whoami /priv'", "cmd"]], calls,
+    assert_equal [["dir 'x & whoami /priv'", "cmd", @root]], calls,
                  "a verified cmd-routed command must be re-gated with cmd grammar"
   end
 

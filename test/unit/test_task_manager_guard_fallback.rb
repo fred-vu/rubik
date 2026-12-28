@@ -38,8 +38,8 @@ class TestTaskManagerGuardFallback < Minitest::Test
   def test_explicit_guard_is_consulted_and_honored
     verified = []
     guard = Object.new
-    guard.define_singleton_method(:verify_command_safety!) do |cmd|
-      verified << cmd
+    guard.define_singleton_method(:verify_command_safety!) do |cmd, chdir:|
+      verified << [cmd, chdir]
       raise Rubik::Security::BlockedWriteError, "blocked by test stub"
     end
     @manager = Rubik::Runtime::TaskManager.new(guard: guard)
@@ -48,7 +48,7 @@ class TestTaskManagerGuardFallback < Minitest::Test
     assert_raises(Rubik::Security::BlockedWriteError) do
       @manager.start("rm -rf /")
     end
-    assert_equal ["rm -rf /"], verified
+    assert_equal [["rm -rf /", @manager.root_dir]], verified
     assert_empty @manager.list
   end
 end
