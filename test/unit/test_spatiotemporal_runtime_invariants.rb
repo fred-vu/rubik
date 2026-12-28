@@ -227,14 +227,37 @@ class TestSpatiotemporalRuntimeInvariants < Minitest::Test
     mgr = Rubik::Runtime::Manager.new(scoped_ctx)
     synth_cmd = Rubik::Tools::SynthesizeCommandTool.new(@shell, runtime_manager: mgr)
 
-    res = synth_cmd.execute(name: "deploy", description: "new deploy", code: "->(args) { 'NEW HANDLER' }")
-    assert_includes res, "Successfully synthesized and registered !deploy"
-    assert_equal "new deploy [session]", @shell.commands["deploy"][:description]
+    baseline = scoped_ctx.disposable_count
+    5.times do |version|
+      res = synth_cmd.execute(name: "deploy", description: "deploy v#{version}", code: "->(args) { 'NEW HANDLER' }")
+      assert_includes res, "Successfully synthesized and registered !deploy"
+      assert_equal "deploy v#{version} [session]", @shell.commands["deploy"][:description]
+      assert_equal baseline + 1, scoped_ctx.disposable_count
+    end
 
     scoped_ctx.dispose
     assert @shell.commands.key?("deploy"), "Previous custom command must be restored on disposal, not deleted"
     assert_equal "old deploy", @shell.commands["deploy"][:description]
     assert_equal "OLD HANDLER", @shell.commands["deploy"][:handler].call("x")
+  end
+
+  def test_synthesized_command_updates_keep_one_inverse_per_name
+    ctx = Rubik::Runtime::Context.new
+    synth_cmd = Rubik::Tools::SynthesizeCommandTool.new(@shell, runtime_manager: Rubik::Runtime::Manager.new(ctx))
+    baseline = ctx.disposable_count
+
+    5.times do |version|
+      ["first_dynamic", "second_dynamic"].each do |name|
+        res = synth_cmd.execute(name: name, code: "->(args) { #{version} }")
+        assert_includes res, "Successfully synthesized and registered !#{name}"
+        assert_equal version, @shell.commands[name][:handler].call("x", nil)
+      end
+      assert_equal baseline + 2, ctx.disposable_count
+    end
+
+    ctx.dispose
+    refute @shell.commands.key?("first_dynamic")
+    refute @shell.commands.key?("second_dynamic")
   end
 
   # 6. REPL !runtime, !fibers, !services commands output

@@ -138,18 +138,34 @@ module Rubik
         ctx = @runtime_manager&.context || (@shell.respond_to?(:runtime_manager) ? @shell.runtime_manager&.context : nil)
         if ctx.respond_to?(:on_dispose) || ctx.respond_to?(:register_disposable)
           hook = ctx.respond_to?(:on_dispose) ? :on_dispose : :register_disposable
-          ctx.send(hook) do
-            if previous_meta
-              @shell.register_command(
-                name, description: previous_meta[:description], custom: previous_meta[:custom], audience: previous_meta[:audience],
-                &previous_meta[:handler]
-              )
-            else
-              @shell.unregister_command(name)
-            end
+          # Keep the first rollback target, moving its inverse to the top on each update.
+          key = [ctx.object_id, name]
+          inverse = (@synthesis_inverses ||= {})[key]
+          if inverse
+            return unless ctx.respond_to?(:unregister_disposable)
+
+            ctx.unregister_disposable(inverse)
+          else
+            inverse = command_inverse(key, name, previous_meta)
+            @synthesis_inverses[key] = inverse
           end
+          ctx.send(hook, &inverse)
         else
           Rubik::Log.warn(:tools, "[Synthesize] no runtime context; dispose inverse not registered for '!#{name}'")
+        end
+      end
+
+      def command_inverse(key, name, previous_meta)
+        proc do
+          @synthesis_inverses.delete(key)
+          if previous_meta
+            @shell.register_command(
+              name, description: previous_meta[:description], custom: previous_meta[:custom], audience: previous_meta[:audience],
+              &previous_meta[:handler]
+            )
+          else
+            @shell.unregister_command(name)
+          end
         end
       end
 
