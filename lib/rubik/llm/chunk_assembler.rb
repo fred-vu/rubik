@@ -8,6 +8,7 @@ require "json"
 
 require_relative "provider"
 require_relative "tool_call_id"
+require_relative "tool_args_parser"
 require_relative "reasoning_accumulator"
 require_relative "suspected_second_call"
 
@@ -109,7 +110,7 @@ module Rubik
           @second_call.notify(key, @tool_calls_map[key], d_id, d_tool, args_delta: args_delta, wholesale: wholesale)
           @tool_calls_map[key]["id"] ||= d_id
           @tool_calls_map[key]["tool"] ||= d_tool
-          @tool_calls_map[key]["args_json"] += args_delta if delta["arguments_delta"] || delta[:arguments_delta]
+          append_args_json(@tool_calls_map[key], args_delta) if delta["arguments_delta"] || delta[:arguments_delta]
           @tool_calls_map[key]["args"] = wholesale if wholesale
         end
 
@@ -151,8 +152,7 @@ module Rubik
               if complete_json_object?(raw_args)
                 @tool_calls_map[key]["args"] = raw_args
               else
-                fragment = args_delta_for(raw_args)
-                @tool_calls_map[key]["args_json"] += fragment unless fragment.empty?
+                append_args_json(@tool_calls_map[key], args_delta_for(raw_args))
               end
             elsif !raw_args.nil?
               @tool_calls_map[key]["args"] = raw_args
@@ -171,6 +171,14 @@ module Rubik
         # A raw String is a delta fragment; nil and non-Strings carry no delta.
         def args_delta_for(value)
           value.is_a?(String) ? value : ""
+        end
+
+        def append_args_json(slot, fragment)
+          return if fragment.empty?
+
+          buf = slot["args_json"]
+          buf = slot["args_json"] = buf.dup if buf.frozen?
+          buf << fragment
         end
 
         # Red-team B2: üç montaj yolu (tool_use_delta, content_block_start, raw
@@ -204,72 +212,47 @@ module Rubik
              @tool_calls_map[base_idx]["id"] != d_id
             key = "#{base_idx}:#{d_id}"
           end
-          @tool_calls_map[key] ||= { "id" => nil, "tool" => nil, "args_json" => "", "args" => nil }
+          @tool_calls_map[key] ||= { "id" => nil, "tool" => nil, "args_json" => +"", "args" => nil }
           key
         end
 
         def parsed_tool_calls_with_degenerate(on_malformed_args)
-          parsed_tool_calls = @tool_calls_map.values.map do |tc_data|
-            args = tc_data["args"]
-            malformed = nil
-            if args.nil?
-              args_str = tc_data["args_json"].strip
-              if args_str.empty?
-                args = {}
-              else
-                begin
-                  parsed = JSON.parse(args_str)
-                  if parsed.is_a?(Hash)
-                    args = parsed
-                  else
-                    args = {}
-                    malformed = args_str
-                  end
-                rescue JSON::ParserError
-                  on_malformed_args&.call(tc_data["tool"], args_str)
-                  args = {}
-                  malformed = args_str
-                end
-              end
-            elsif args.is_a?(String)
-              begin
-                parsed = JSON.parse(args)
-                if parsed.is_a?(Hash)
-                  args = parsed
-                else
-                  malformed = args
-                  args = {}
-                end
-              rescue JSON::ParserError
-                on_malformed_args&.call(tc_data["tool"], args)
-                malformed = args
-                args = {}
-              end
-            elsif !args.is_a?(Hash)
-              malformed = args.to_s
-              args = {}
+          parsed_tool_calls = @tool_calls_map.values.map { |tc_data| build_tool_call_row(tc_data, on_malformed_args) }
+          dedupe_tool_calls!(parsed_tool_calls)
+          partition_degenerate_tool_calls(parsed_tool_calls)
+        end
+
+        def build_tool_call_row(tc_data, on_malformed_args)
+          on_error = on_malformed_args ? ->(raw) { on_malformed_args.call(tc_data["tool"], raw) } : nil
+          args, malformed =
+            if tc_data["args"].nil?
+              ToolArgsParser.parse(tc_data["args_json"].strip, allow_empty_string: true, on_parse_error: on_error)
+            else
+              ToolArgsParser.parse(tc_data["args"], allow_empty_string: false, on_parse_error: on_error)
             end
 
-            row = {
-              # No provider id → nil, never a random mint (issue #885):
-              # the orchestrator normalizer mints turn-unique ids, and a
-              # random id here could collide and dedupe-drop a real call.
-              "id" => tc_data["id"],
-              "tool" => tc_data["tool"],
-              "args" => args || {}
-            }
-            # Issue #55 3.4: the executor turns this marker into the
-            # model-visible error row quoting the rejected payload — the
-            # degrade must not be silent at both layers.
-            row["malformed_args"] = malformed if malformed
-            row
-          end
-          # Duplicate-id guard: the same provider call id can reach two slots
-          # (gateway emits it at two stream indexes, or the delta/raw channels
-          # disagree on the shared index). Strict Responses-style gateways
-          # reject the turn with "Duplicate function_call_output for call_id"
-          # because each function_call must have exactly one output — the
-          # first slot wins, later duplicates are dropped.
+          row = {
+            # No provider id → nil, never a random mint (issue #885):
+            # the orchestrator normalizer mints turn-unique ids, and a
+            # random id here could collide and dedupe-drop a real call.
+            "id" => tc_data["id"],
+            "tool" => tc_data["tool"],
+            "args" => args || {}
+          }
+          # Issue #55 3.4: the executor turns this marker into the
+          # model-visible error row quoting the rejected payload — the
+          # degrade must not be silent at both layers.
+          row["malformed_args"] = malformed if malformed
+          row
+        end
+
+        # Duplicate-id guard: the same provider call id can reach two slots
+        # (gateway emits it at two stream indexes, or the delta/raw channels
+        # disagree on the shared index). Strict Responses-style gateways
+        # reject the turn with "Duplicate function_call_output for call_id"
+        # because each function_call must have exactly one output — the
+        # first slot wins, later duplicates are dropped.
+        def dedupe_tool_calls!(parsed_tool_calls)
           seen_ids = {}
           parsed_tool_calls.select! do |tc|
             id = tc["id"]
@@ -279,12 +262,15 @@ module Rubik
             seen_ids[id] = true
             true
           end
-          # Red-team B1: tool name'siz yarım call'ı sessizce silmek, üretilmiş
-          # arguments'ı da yok eder ve (text boşken) "Empty response from model"a
-          # yol açabilir. Arguments'ı metne bağlayarak bilgiyi koruyor ve modelin
-          # boş olmayan bir yanıt görmesini sağlıyoruz; gerçekten boş call'lar elenir.
+        end
+
+        # Red-team B1: tool name'siz yarım call'ı sessizce silmek, üretilmiş
+        # arguments'ı da yok eder ve (text boşken) "Empty response from model"a
+        # yol açabilir. Arguments'ı metne bağlayarak bilgiyi koruyor ve modelin
+        # boş olmayan bir yanıt görmesini sağlıyoruz; gerçekten boş call'lar elenir.
+        def partition_degenerate_tool_calls(parsed_tool_calls)
           degenerate = []
-          parsed_tool_calls = parsed_tool_calls.reject do |tc|
+          valid = parsed_tool_calls.reject do |tc|
             if tc["tool"].nil? || tc["tool"].to_s.empty?
               args = tc["args"]
               degenerate << args if args.is_a?(Hash) && !args.empty?
@@ -293,7 +279,7 @@ module Rubik
               false
             end
           end
-          [parsed_tool_calls, degenerate]
+          [valid, degenerate]
         end
 
         def append_degenerate_text(degenerate)

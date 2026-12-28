@@ -12,7 +12,7 @@ require_relative "client/streaming"
 
 module Rubik
   module LLM
-    class HTTPClient
+    module HTTPClient
       # Errors that are safe to retry with an idempotent bounded backoff:
       # connect-phase failures and transport resets. Net::ReadTimeout is
       # deliberately NOT here: a read timeout on a non-streaming LLM call
@@ -197,11 +197,11 @@ module Rubik
             next
           end
           raise ClientError.new(
-            "Network error calling #{uri.host}: #{e.class} #{e.message} (gave up after #{retries} retr#{retries == 1 ? 'y' : 'ies'})",
+            "Network error calling #{uri.host}: #{e.class} #{redact_userinfo(e.message)} (gave up after #{retries} retr#{retries == 1 ? 'y' : 'ies'})",
             transient: true
           )
         rescue StandardError => e
-          raise ClientError, "Network error calling #{uri.host}: #{e.class} #{e.message}"
+          raise ClientError, "Network error calling #{uri.host}: #{e.class} #{redact_userinfo(e.message)}"
         end
       end
 

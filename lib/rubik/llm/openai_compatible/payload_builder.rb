@@ -29,7 +29,7 @@ module Rubik
           @headers.each do |k, v|
             req_headers[k.to_s] = v.to_s
           end
-          req_headers.merge!(opts[:headers]) if opts[:headers].is_a?(Hash)
+          opts[:headers].each { |k, v| req_headers[k.to_s] = v.to_s } if opts[:headers].is_a?(Hash)
           req_headers
         end
 

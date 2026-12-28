@@ -11,7 +11,7 @@ require_relative "errors"
 
 module Rubik
   module LLM
-    class HTTPClient
+    module HTTPClient
       # Response/error/URI/retry-hint helpers extracted from HTTPClient
       # (issue #1239). HTTPClient exposes thin class-method delegates and
       # constant aliases so existing callers remain unaffected.
@@ -77,13 +77,18 @@ module Rubik
           Backoff.delay(base: backoff_base, attempt: retries - 1, max_delay: max_delay, retry_after: hint)
         end
 
+        def self.debug_enabled?
+          val = ENV["RUBIK_DEBUG"].to_s.strip.downcase
+          !val.empty? && val != "0" && val != "false"
+        end
+
         # Bounded, redacted representation of a provider error body for an
         # exception message (issue #634). The shared Redactor is the SSOT for
         # secret masking; RUBIK_DEBUG opts back into the full body for diagnosis.
         def self.error_body_detail(body)
           text = Rubik::Platform.safe_utf8(body).to_s
-          return text if ENV["RUBIK_DEBUG"]
           return text if text.empty?
+          return text if debug_enabled?
 
           redacted = Rubik::Redactor.redact(text)
           return redacted if redacted.length <= MAX_ERROR_BODY_CHARS
@@ -116,8 +121,8 @@ module Rubik
 
         def self.parse_and_validate_uri(url_str)
           uri = URI.parse(url_str.to_s)
-          unless uri.is_a?(URI::HTTP) || uri.is_a?(URI::HTTPS)
-            raise ClientError, "Invalid endpoint URL '#{redact_userinfo(url_str)}'. URL must start with http:// or https:// (e.g. https://api.openai.com/v1/chat/completions)"
+          unless (uri.is_a?(URI::HTTP) || uri.is_a?(URI::HTTPS)) && uri.host && !uri.host.empty?
+            raise ClientError, "Invalid endpoint URL '#{redact_userinfo(url_str)}'. URL must start with http:// or https:// and include a host (e.g. https://api.openai.com/v1/chat/completions)"
           end
 
           uri

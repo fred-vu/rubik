@@ -51,80 +51,8 @@ module Rubik
         role = determine_role(task_type, prompt, mode)
         spec = @config.model_spec(role)
 
-        provider = @registry.get_for(spec)
-        unless provider
-          fallback_spec = @config.model_spec(:default)
-          default_provider = @registry.get_for(fallback_spec)
-          provider = default_provider || failover_ollama
-          substituted = if default_provider
-                          "#{fallback_spec['provider']}/#{fallback_spec['name']}"
-                        elsif provider
-                          "ollama (failover)"
-                        else
-                          "no provider (ollama failover also unresolved)"
-                        end
-          # Issue #924: a stale role spec (e.g. a provider evicted by a
-          # config reload) must not silently change which model answers.
-          # warn_once keyed by role + requested -> substituted: route()
-          # also runs on the statusline before every prompt read, so a
-          # plain warn would repeat the same line indefinitely.
-          requested = "#{spec['provider']}/#{spec['name']}"
-          Rubik::Log.warn_once("router_fallback_#{role}:#{requested}->#{substituted}", :llm,
-                               "router: role #{role} requested #{requested}, which did not resolve; falling back to #{substituted}")
-          # Issue #927: when ollama failover supplies the provider, the
-          # routed spec must describe that provider — keeping the default
-          # spec would send its model name to ollama and query the wrong
-          # provider's context limit. A failover spec built from a
-          # provider-only key may carry no model name; fill it from the
-          # resolved provider (get_for defaults ollama's model, and a
-          # FailoverProvider delegates #model to its primary).
-          spec = if default_provider || provider.nil?
-                   fallback_spec
-                 else
-                   failover_spec = failover_spec_for_key("ollama")
-                   if failover_spec["name"].to_s.empty? && provider.respond_to?(:model)
-                     # Issue #951: Unicode-aware trim (NBSP-only models
-                     # are nameless, padded ones canonical) with the
-                     # guard on the normalized presence, not ASCII strip.
-                     normalized_model = Profiles.normalize_model_name(provider.model)
-                     failover_spec["name"] = normalized_model if normalized_model
-                   end
-                   failover_spec
-                 end
-        end
-
-        # The routed spec name bypassed Registry normalization on the
-        # mainline path: NBSP-padded names reached the wire verbatim and
-        # whitespace-only names became a truthy "" model via Loop opts.
-        # Normalize here (falling back to the resolved provider's model,
-        # which FailoverProvider delegates to its primary) so limits and
-        # the returned model/spec always carry the canonical name. A
-        # nameless route keeps no "name" key, matching the failover seam.
-        normalized_model = Profiles.normalize_model_name(spec["name"])
-        normalized_model = Profiles.normalize_model_name(provider.model) if normalized_model.nil? && provider.respond_to?(:model)
-        if normalized_model != spec["name"]
-          spec = spec.dup
-          if normalized_model
-            spec["name"] = normalized_model
-          else
-            spec.delete("name")
-          end
-        end
-
-        # Issue #966: the provider half of the routed spec gets the same
-        # canonicalization — a padded provider name must not leak raw into
-        # the stamp/display consumers (Registry lookups already normalize,
-        # so this is SSOT hygiene, not a routing fix). Blank counts as
-        # nameless and drops the key, mirroring the model handling above.
-        normalized_provider = ProviderKey.normalize(spec["provider"])
-        if normalized_provider != spec["provider"] || (normalized_provider.empty? && spec.key?("provider"))
-          spec = spec.dup
-          if normalized_provider.empty?
-            spec.delete("provider")
-          else
-            spec["provider"] = normalized_provider
-          end
-        end
+        provider, spec = resolve_provider_with_fallback(role, spec)
+        spec, normalized_model = canonicalize_routed_spec(spec, provider)
 
         context_limit = @registry.context_limit_for(spec["provider"], spec["name"])
         max_output_tokens = @registry.max_output_tokens_for(spec["provider"], spec["name"])
@@ -194,6 +122,88 @@ module Rubik
       end
 
       private
+
+      def resolve_provider_with_fallback(role, spec)
+        provider = @registry.get_for(spec)
+        return [provider, spec] if provider
+
+        fallback_spec = @config.model_spec(:default)
+        default_provider = @registry.get_for(fallback_spec)
+        provider = default_provider || failover_ollama
+        substituted = if default_provider
+                        "#{fallback_spec['provider']}/#{fallback_spec['name']}"
+                      elsif provider
+                        "ollama (failover)"
+                      else
+                        "no provider (ollama failover also unresolved)"
+                      end
+        # Issue #924: a stale role spec (e.g. a provider evicted by a
+        # config reload) must not silently change which model answers.
+        # warn_once keyed by role + requested -> substituted: route()
+        # also runs on the statusline before every prompt read, so a
+        # plain warn would repeat the same line indefinitely.
+        requested = "#{spec['provider']}/#{spec['name']}"
+        Rubik::Log.warn_once("router_fallback_#{role}:#{requested}->#{substituted}", :llm,
+                             "router: role #{role} requested #{requested}, which did not resolve; falling back to #{substituted}")
+        # Issue #927: when ollama failover supplies the provider, the
+        # routed spec must describe that provider — keeping the default
+        # spec would send its model name to ollama and query the wrong
+        # provider's context limit. A failover spec built from a
+        # provider-only key may carry no model name; fill it from the
+        # resolved provider (get_for defaults ollama's model, and a
+        # FailoverProvider delegates #model to its primary).
+        resolved_spec = if default_provider || provider.nil?
+                          fallback_spec
+                        else
+                          failover_spec = failover_spec_for_key("ollama")
+                          if failover_spec["name"].to_s.empty? && provider.respond_to?(:model)
+                            # Issue #951: Unicode-aware trim (NBSP-only models
+                            # are nameless, padded ones canonical) with the
+                            # guard on the normalized presence, not ASCII strip.
+                            normalized_model = Profiles.normalize_model_name(provider.model)
+                            failover_spec["name"] = normalized_model if normalized_model
+                          end
+                          failover_spec
+                        end
+        [provider, resolved_spec]
+      end
+
+      def canonicalize_routed_spec(spec, provider)
+        # The routed spec name bypassed Registry normalization on the
+        # mainline path: NBSP-padded names reached the wire verbatim and
+        # whitespace-only names became a truthy "" model via Loop opts.
+        # Normalize here (falling back to the resolved provider's model,
+        # which FailoverProvider delegates to its primary) so limits and
+        # the returned model/spec always carry the canonical name. A
+        # nameless route keeps no "name" key, matching the failover seam.
+        normalized_model = Profiles.normalize_model_name(spec["name"])
+        normalized_model = Profiles.normalize_model_name(provider.model) if normalized_model.nil? && provider.respond_to?(:model)
+        if normalized_model != spec["name"]
+          spec = spec.dup
+          if normalized_model
+            spec["name"] = normalized_model
+          else
+            spec.delete("name")
+          end
+        end
+
+        # Issue #966: the provider half of the routed spec gets the same
+        # canonicalization — a padded provider name must not leak raw into
+        # the stamp/display consumers (Registry lookups already normalize,
+        # so this is SSOT hygiene, not a routing fix). Blank counts as
+        # nameless and drops the key, mirroring the model handling above.
+        normalized_provider = ProviderKey.normalize(spec["provider"])
+        if normalized_provider != spec["provider"] || (normalized_provider.empty? && spec.key?("provider"))
+          spec = spec.dup
+          if normalized_provider.empty?
+            spec.delete("provider")
+          else
+            spec["provider"] = normalized_provider
+          end
+        end
+
+        [spec, normalized_model]
+      end
 
       # Rebuild a routed provider through the failover seam, carrying the
       # registered instance's model so the rebuild does not reset a built-in

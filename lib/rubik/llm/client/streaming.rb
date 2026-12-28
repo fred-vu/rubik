@@ -6,7 +6,7 @@ require_relative "response_handling"
 
 module Rubik
   module LLM
-    class HTTPClient
+    module HTTPClient
       # Streaming transport seam extracted from HTTPClient (issue #1239).
       # Keeps `post_stream_json` and `stream_attempt` cohesive while delegating
       # retry/connection helpers back through HTTPClient so existing stubs and
@@ -111,14 +111,14 @@ module Rubik
               state[:transport_retries] += 1
               retry
             end
-            raise ClientError.new("Network error during stream from #{uri.host}: #{e.message}", transient: true)
+            raise ClientError.new("Network error during stream from #{uri.host}: #{ResponseHandling.redact_userinfo(e.message)}", transient: true)
           rescue StandardError => e
             # Everything else is wrapped once without retrying. That includes
             # Net::ReadTimeout — same policy as post_json: the server may
             # already be generating, and re-sending would duplicate work while
             # doubling the user-visible freeze — and TLS handshake failures
             # raised by http.start inside the pool.
-            raise ClientError, "Network error during stream from #{uri.host}: #{e.message}"
+            raise ClientError, "Network error during stream from #{uri.host}: #{ResponseHandling.redact_userinfo(e.message)}"
           end
 
           :ok
@@ -196,7 +196,7 @@ module Rubik
             # and the caller decides on a transparent fresh-socket retry.
             raise
           rescue StandardError => e
-            raise ClientError, "Network error during stream from #{uri.host}: #{e.message}"
+            raise ClientError, "Network error during stream from #{uri.host}: #{ResponseHandling.redact_userinfo(e.message)}"
           end
         end
       end

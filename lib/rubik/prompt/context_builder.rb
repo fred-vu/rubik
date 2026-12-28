@@ -12,7 +12,7 @@ require_relative "context_builder/diagnostics_sections"
 
 module Rubik
   module Prompt
-    class ContextBuilder
+    module ContextBuilder
       MAX_CUSTOM_SUBAGENTS_IN_PROMPT = ToolingSections::MAX_CUSTOM_SUBAGENTS_IN_PROMPT
       MAX_DIAGNOSTIC_MESSAGE_CHARS = DiagnosticsSections::MAX_DIAGNOSTIC_MESSAGE_CHARS
       MAX_DIAGNOSTICS_SECTION_CHARS = DiagnosticsSections::MAX_DIAGNOSTICS_SECTION_CHARS
