@@ -225,4 +225,26 @@ class TestUISpinner < Minitest::Test
     refute spinner.spinning?
     assert_includes io.string, "done\n"
   end
+
+  def test_stale_tick_thread_exits_after_stop_timeout_and_restart
+    io = FakeTTYIO.new
+    spinner = Rubik::UI::Spinner.new(io, Rubik::UI::Theme.new(enabled: false))
+
+    spinner.start(step: 1, max_steps: 5)
+    old_thread = spinner.instance_variable_get(:@thread)
+
+    # Simulate stop timing out before old_thread drains, followed by a fresh start.
+    old_thread.define_singleton_method(:join) { |_timeout = nil| nil }
+    spinner.stop
+    spinner.start(step: 2, max_steps: 5)
+    new_thread = spinner.instance_variable_get(:@thread)
+
+    refute_same old_thread, new_thread
+    # Wake old_thread via real Thread#join; it must see it is no longer @thread and exit.
+    Thread.instance_method(:join).bind_call(old_thread, 1)
+    refute old_thread.alive?, "stale tick thread must exit rather than ticking the restarted spinner"
+    assert spinner.spinning?
+  ensure
+    spinner&.stop
+  end
 end

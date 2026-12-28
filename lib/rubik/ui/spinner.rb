@@ -73,7 +73,7 @@ module Rubik
             loop do
               done = @mutex.synchronize do
                 @cv.wait(@mutex, TICK_SECONDS) unless @stopped
-                next true if @stopped || @spinner.nil? || @spinner.done?
+                next true if @stopped || !@thread.equal?(Thread.current) || @spinner.nil? || @spinner.done?
 
                 elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - @started_at
                 if elapsed - @last_elapsed_shown >= ELAPSED_STEP
@@ -86,7 +86,7 @@ module Rubik
                 # A dead tick thread must not take the REPL down, but the
                 # failure is never silent (AGENTS.md §5): report, then exit.
                 Rubik::Log.warn(:ui, "spinner tick failed: #{e.class}: #{e.message}")
-                @stopped = true
+                @stopped = true if @thread.equal?(Thread.current)
                 true
               end
               break if done
