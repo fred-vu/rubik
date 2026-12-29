@@ -16,14 +16,14 @@ module Rubik
       module CompletionSupervisor
         def handle_subagent_completion(inst)
           guard_completion_step("branch buffer merge", inst) { merge_branch_buffer(inst) if inst.workspace == "branch" && inst.completed? }
-          guard_completion_step("auto-apply", inst) { auto_apply_subagent_buffer(inst) if inst.completed? }
+          applied_files = guard_completion_step("auto-apply", inst) { auto_apply_subagent_buffer(inst) if inst.completed? }
           guard_completion_step("result retention", inst) { retain_result(inst) }
           guard_completion_step("transcript indexing", inst) { Rubik::Storage::TranscriptIndexer.index(storage_store, inst) }
           guard_completion_step("orphan reaping", inst) { reap_orphans }
           guard_completion_step("ready release", inst) { release_ready! }
         ensure
           # The terminal contract (issue #619): never strand a waiter.
-          guard_completion_step("completion notice", inst) { emit_completion_notice(inst) }
+          guard_completion_step("completion notice", inst) { emit_completion_notice(inst, applied_files: applied_files) }
           guard_completion_step("waiter wake-up", inst) { notify_wait! }
         end
 
@@ -37,21 +37,17 @@ module Rubik
           nil
         end
 
-        # One terminal outcome per execution (issue #125): an operator kill
-        # already announced the cancellation from the kill path — the settle
-        # notice would be a duplicate. Natural settles announce here, with the
-        # canonical result reference so a truncated preview keeps a working
-        # continuation (result_ref, issue #122).
-        def emit_completion_notice(inst)
+        # One terminal outcome per execution (issue #125): operator kill already
+        # announced cancellation; natural settles emit here with result_ref (#122).
+        def emit_completion_notice(inst, applied_files: nil)
           return if inst.respond_to?(:cancelled_by_operator?) && inst.cancelled_by_operator?
 
-          # max_steps rides along so the budget-exhausted guidance can count.
-          # storage_id: Vakanüvis kronikçisinin annal/transcript ref anahtarı
-          # (plan 2026-10-04) — mevcut aboneler bu anahtarı yok sayar.
-          Notices.emit(@event_bus, Notices::COMPLETED_EVENT,
-                       { id: inst.id, role: inst.role, state: inst.state, max_steps: inst.max_steps,
-                         storage_id: inst.storage_id, result_ref: (inst.result_ref if inst.settled?),
-                         transcript_ref: inst.transcript_ref, conflicts: @branch_merge_conflicts&.delete(inst.id) || [] })
+          payload = { id: inst.id, role: inst.role, state: inst.state, max_steps: inst.max_steps,
+                      storage_id: inst.storage_id, result_ref: (inst.result_ref if inst.settled?),
+                      transcript_ref: inst.transcript_ref, conflicts: @branch_merge_conflicts&.delete(inst.id) || [] }
+          applied = Array(applied_files)
+          payload[:applied_files] = applied unless applied.empty?
+          Notices.emit(@event_bus, Notices::COMPLETED_EVENT, payload)
         end
 
         # The result archive's single write site (issue #122): a settled run
@@ -78,12 +74,14 @@ module Rubik
           begin
             buffer = @buffer_manager || inst.buffer_manager
             scope = inst.respond_to?(:buffer_scope) ? inst.buffer_scope : nil
-            AutoApply.apply_and_sync(buffer, Rubik::Coeffects.get(@root_context, Rubik::Coeffects::SHELL), scope: scope)
+            applied = AutoApply.apply_and_sync(buffer, Rubik::Coeffects.get(@root_context, Rubik::Coeffects::SHELL), scope: scope)
             AutoApply.report_conflicts(@event_bus, buffer,
                                        id: inst.id, role: inst.role, state: inst.state, trigger: :completion)
+            Array(applied)
           rescue StandardError => e
             AutoApply.report_failure(@event_bus, id: inst.id, role: inst.role, state: inst.state,
                                                  trigger: :completion, reason: "#{e.class}: #{e.message}")
+            nil
           end
         end
 

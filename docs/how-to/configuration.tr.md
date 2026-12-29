@@ -754,8 +754,8 @@ subagents:
   default_max_steps: 88
   # İlk bütçe ve tüm ek izinler dahil alt ajan başına kesin toplam adım sınırı:
   max_total_steps: 256
-  # Alt ajan başarıyla tamamlandığında veya test öncesi tamponu otomatik diske yaz:
-  auto_apply_buffer: true
+  # Alt ajan başarıyla tamamlandığında veya test öncesi tamponu otomatik diske yaz (opt-in; false iken buffer.auto_apply geçerlidir):
+  auto_apply_buffer: false
   # Boşta bekleyen ajanı (agent-0) subagent tamamlanma/duraklama/
   # hata/mesaj/soru olaylarıyla otomatik uyandır (reactive wakeup); false = bildirimler
   # yalnızca bir sonraki kullanıcı turunda görülür (eski davranış):

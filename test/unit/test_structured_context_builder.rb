@@ -69,6 +69,37 @@ class TestStructuredContextBuilder < Minitest::Test
     assert_includes dirty_xml, 'dirty="true"'
     assert_includes dirty_xml, '<dirty_files count="1">'
     assert_includes dirty_xml, "<file>dirty_file.rb</file>"
+    refute_includes dirty_xml, "subagent_auto_apply="
+  end
+
+  def test_build_system_context_reflects_subagent_auto_apply_policy
+    svc_off = Rubik::Prompt::Services.new(
+      config: { "buffer.auto_apply" => "manual", "subagents.auto_apply_buffer" => false },
+      buffer_manager: @buffer_manager,
+      snapshot_store: @snapshot_store,
+      root_dir: @temp_dir
+    )
+    xml_off = Rubik::Prompt::ContextBuilder.build_system_context(services: svc_off)
+    assert_includes xml_off, '<buffer_status dirty="false" auto_apply="manual">'
+    refute_includes xml_off, "subagent_auto_apply="
+
+    svc_on = Rubik::Prompt::Services.new(
+      config: { "buffer.auto_apply" => "manual", "subagents.auto_apply_buffer" => true },
+      buffer_manager: @buffer_manager,
+      snapshot_store: @snapshot_store,
+      root_dir: @temp_dir
+    )
+    xml_on = Rubik::Prompt::ContextBuilder.build_system_context(services: svc_on)
+    assert_includes xml_on, '<buffer_status dirty="false" auto_apply="manual" subagent_auto_apply="true">'
+
+    svc_nested = Rubik::Prompt::Services.new(
+      config: { "buffer" => { "auto_apply" => "manual" }, "subagents" => { "auto_apply_buffer" => true } },
+      buffer_manager: @buffer_manager,
+      snapshot_store: @snapshot_store,
+      root_dir: @temp_dir
+    )
+    xml_nested = Rubik::Prompt::ContextBuilder.build_system_context(services: svc_nested)
+    assert_includes xml_nested, '<buffer_status dirty="false" auto_apply="manual" subagent_auto_apply="true">'
   end
 
   def test_operational_rules_xml

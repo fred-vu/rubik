@@ -103,13 +103,23 @@ class TestAutoApplyPolicy < Minitest::Test
     assert_equal Rubik::Config::Defaults::DEFAULT_CONFIG.dig("buffer", "auto_apply"), AA::DEFAULT_MODE
   end
 
-  def test_defensive_subagent_flag_default_diverges_from_yaml_by_design
-    # defaults.rb ships true (production wiring always passes a real
-    # Config), but a config-less host must read OFF so a nil-config
-    # Supervisor never writes disk (merge-without-apply pin,
-    # test_subagent_orchestration.rb). Do not "unify" these.
-    assert_equal true, Rubik::Config::Defaults::DEFAULT_CONFIG.dig("subagents", "auto_apply_buffer")
+  def test_subagent_flag_default_aligns_with_config_defaults
+    # Issue #1308: defaults.rb and AA::DEFAULT_FLAG both default to false so
+    # buffer.auto_apply is the single source of truth unless a user explicitly
+    # opts into subagents.auto_apply_buffer.
+    assert_equal false, Rubik::Config::Defaults::DEFAULT_CONFIG.dig("subagents", "auto_apply_buffer")
     assert_equal false, AA::DEFAULT_FLAG
+  end
+
+  def test_default_config_does_not_auto_apply_subagent_edits_in_manual_mode
+    config = Rubik::Config.new(root_dir: @temp_root, home_dir: @temp_home)
+    assert_equal "manual", Rubik::Config.get(config, "buffer.auto_apply")
+    assert_equal false, Rubik::Config.get(config, "subagents.auto_apply_buffer")
+
+    refute AA.apply?(config, trigger: :pre_execution, subagent: true, tool: "run_tests")
+    refute AA.apply?(config, trigger: :finish, subagent: true)
+    refute AA.apply?(config, trigger: :completion, subagent: true)
+    refute AA.apply?(config, trigger: :post_tool, subagent: true)
   end
 
   def test_test_class_tool_vocabulary
@@ -359,6 +369,35 @@ class TestAutoApplyPolicy < Minitest::Test
 
     assert_equal 1, events.size
     assert_equal "completion: RuntimeError: simulated apply failure", events.first[:reason]
+  end
+
+  def test_supervisor_completion_includes_applied_files_on_completed_event
+    events = []
+    bus = Rubik::EventBus.new
+    bus.subscribe(Rubik::Orchestrator::Subagent::Notices::COMPLETED_EVENT) { |p| events << p }
+
+    supervisor = Rubik::Orchestrator::Subagent::Supervisor.new(
+      root_context: Rubik::Runtime::Context.new,
+      buffer_manager: dirty_buffer(["lib/foo.rb", "lib/bar.rb"]),
+      config: { "subagents.auto_apply_buffer" => true },
+      root_dir: @temp_root, event_bus: bus
+    )
+    inst = Object.new
+    inst.define_singleton_method(:buffer_manager) { nil }
+    inst.define_singleton_method(:id) { "subagent-4" }
+    inst.define_singleton_method(:role) { "Coder" }
+    inst.define_singleton_method(:state) { :completed }
+    inst.define_singleton_method(:max_steps) { 10 }
+    inst.define_singleton_method(:storage_id) { "st-4" }
+    inst.define_singleton_method(:settled?) { true }
+    inst.define_singleton_method(:result_ref) { nil }
+    inst.define_singleton_method(:transcript_ref) { nil }
+
+    applied = supervisor.send(:auto_apply_subagent_buffer, inst)
+    supervisor.send(:emit_completion_notice, inst, applied_files: applied)
+
+    assert_equal 1, events.size
+    assert_equal ["lib/foo.rb", "lib/bar.rb"], events.first[:applied_files]
   end
 
   def test_auto_apply_failed_notice_renders_both_channels
