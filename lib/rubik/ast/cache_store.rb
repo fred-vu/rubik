@@ -291,7 +291,7 @@ module Rubik
       # symlinked escapes fail closed (issue #1005).
       # `resolved_root` lets a bulk caller resolve @root_dir once instead of
       # paying a realpath walk per entry (see #resolve_root).
-      def confined_path(rel_path, resolved_root = resolve_root)
+      def confined_path(rel_path, resolved_root = resolve_root, resolved_out = nil)
         full = File.expand_path(rel_path, @root_dir)
         prefix = @root_dir.end_with?(File::SEPARATOR) ? @root_dir : "#{@root_dir}#{File::SEPARATOR}"
         return nil unless full == @root_dir || full.start_with?(prefix)
@@ -300,7 +300,10 @@ module Rubik
         # Same both-sides resolution as Platform.resolved_path_under?, with
         # the parent side supplied by the caller.
         resolved = Rubik::Platform.resolved_path(full, strict: true)
-        resolved && Rubik::Platform.path_under?(resolved, resolved_root) ? full : nil
+        return nil unless resolved && Rubik::Platform.path_under?(resolved, resolved_root)
+
+        resolved_out[full] = resolved if resolved_out
+        full
       rescue ArgumentError, TypeError
         nil
       end
@@ -310,7 +313,7 @@ module Rubik
         Rubik::Platform.resolved_path(@root_dir, strict: true)
       end
 
-      def load_with_statuses
+      def load_with_statuses(resolved_paths: nil)
         target_path = cache_path
         return [{}, {}, {}, {}] unless File.exist?(target_path)
 
@@ -334,7 +337,7 @@ module Rubik
         rejected = 0
         resolved_root = resolve_root
         data["files"].each do |rel_path, cached_info|
-          full_path = confined_path(rel_path, resolved_root)
+          full_path = confined_path(rel_path, resolved_root, resolved_paths)
           unless full_path
             rejected += 1
             next
@@ -402,9 +405,10 @@ module Rubik
       # still match the cached entry.
       def source_matches_entry?(full_path, cached_info)
         return false unless cached_info.is_a?(Hash)
-        return false unless File.exist?(full_path) && File.file?(full_path)
 
         stat = File.stat(full_path)
+        return false unless stat.file?
+
         cached_size = (cached_info["size"] || cached_info[:size]).to_i
         return false unless stat.size == cached_size
 

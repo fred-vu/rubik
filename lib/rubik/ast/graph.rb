@@ -107,7 +107,12 @@ module Rubik
       def load_from_cache(cache_store)
         return 0 unless cache_store
 
-        loaded_files, statuses, sources, digests = cache_store.load_with_statuses
+        resolved_paths = {}
+        loaded_files, statuses, sources, digests = if cache_store.is_a?(CacheStore)
+                                                     cache_store.load_with_statuses(resolved_paths: resolved_paths)
+                                                   else
+                                                     cache_store.load_with_statuses
+                                                   end
         loaded_files ||= {}
 
         # Re-extract degraded fallback entries outside the lock (issue #1005).
@@ -131,7 +136,7 @@ module Rubik
 
           total_symbols = 0
           loaded_files.each do |file_path, syms|
-            stored_key = @lookup_index.canonical_or_self(file_path)
+            stored_key = @lookup_index.register_canonical(file_path, resolved: resolved_paths[file_path])
             ext = File.extname(stored_key).downcase
             lang = CacheStore::LANGUAGE_MAP[ext] || "code"
 
@@ -149,7 +154,6 @@ module Rubik
             @file_symbols[stored_key] = syms.dup
             @extraction_status[stored_key] = statuses[file_path] || :ok
             @extraction_source[stored_key] = sources ? sources[file_path] : :unknown
-            @lookup_index.register_path(stored_key, stored_key)
             @file_versions[stored_key] = (@file_versions[stored_key] || 0) + 1
             syms.each do |sym|
               @symbols[sym.name] = sym

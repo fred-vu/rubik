@@ -32,6 +32,7 @@ module Rubik
       def key_for_path(file_path)
         lexical = Rubik::Platform.normalize_path(File.expand_path(file_path))
         return @lexical_keys[lexical] if @lexical_keys.key?(lexical)
+        return nil if @resolved_keys.empty?
 
         resolved = resolved_norm(file_path)
         resolved ? @resolved_keys[resolved] : nil
@@ -51,6 +52,23 @@ module Rubik
         @lexical_keys[lexical] = stored_key
         @resolved_keys[resolved] = stored_key if resolved
         @key_norms[stored_key] = [lexical, resolved].compact
+      end
+
+      # Resolves `file_path` at most once (or reuses a caller-supplied
+      # `resolved` path from confinement) to return its existing canonical key
+      # or register `file_path` for both lexical and resolved forms.
+      def register_canonical(file_path, resolved: nil)
+        lexical = Rubik::Platform.normalize_path(File.expand_path(file_path))
+        return @lexical_keys[lexical] if @lexical_keys.key?(lexical)
+
+        norm_resolved = resolved ? Rubik::Platform.normalize_path(resolved) : resolved_norm(file_path)
+        return @resolved_keys[norm_resolved] if norm_resolved && @resolved_keys.key?(norm_resolved)
+
+        detach_path(file_path)
+        @lexical_keys[lexical] = file_path
+        @resolved_keys[norm_resolved] = file_path if norm_resolved
+        @key_norms[file_path] = [lexical, norm_resolved].compact
+        file_path
       end
 
       def unregister_path(stored_key)
