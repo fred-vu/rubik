@@ -47,7 +47,7 @@ module Rubik
         if terminal_guard
           terminal_guard.print_safe_notice(line)
         else
-          output&.puts line
+          ConsoleIoErrors.notice_write(:safe_notice_output) { output&.puts line }
         end
       end
 
@@ -186,7 +186,7 @@ module Rubik
         if host_terminal_guard
           host_terminal_guard.print_safe_notice(line)
         else
-          output.puts "\n#{line}"
+          ConsoleIoErrors.notice_write(:subagent_notice_output) { output.puts "\n#{line}" }
         end
         # Wakeloop fix 2026-10-09: an event landing inside an AUTONOMOUS
         # turn's idle-path windows (before @active_loop is set, or in the

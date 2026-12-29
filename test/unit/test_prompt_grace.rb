@@ -130,6 +130,23 @@ class TestPromptGrace < Minitest::Test
     assert_equal 0, @ctx.disposable_count
   end
 
+  def test_dispose_exception_is_logged_once_and_swallowed
+    Rubik::Log.reset_warn_once!
+    failing_scope = @ctx.extend
+    failing_scope.define_singleton_method(:dispose) { raise Errno::EBADF, "Bad file descriptor" }
+    warned = []
+    @ctx.stub(:extend, failing_scope) do
+      Rubik::Log.stub(:warn, ->(subsystem, message) { warned << [subsystem, message] }) do
+        assert_equal :execute, gate.wait(1000)
+      end
+    end
+
+    assert_equal 1, warned.size
+    assert_includes warned.first.last, "Errno::EBADF"
+  ensure
+    Rubik::Log.reset_warn_once!
+  end
+
   # The grace window must expire on its own: a frozen clock plus a nil reader
   # would spin forever, so the clock advances past the deadline.
   def stale_gate(stale)

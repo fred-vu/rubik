@@ -57,6 +57,8 @@ class TestReplConsoleEbadf < Minitest::Test
     end
 
     def prepare_prompt_line(_heredoc_active) = ["rubik> ", false]
+    def paste_clock = 1.0
+    def paste_burst_eligible? = false
   end
 
   def setup
@@ -65,10 +67,15 @@ class TestReplConsoleEbadf < Minitest::Test
     Rubik::Log.reset_warn_once!
   end
 
+  def teardown
+    Rubik::Log.reset_warn_once!
+  end
+
   def test_transient_classification_covers_console_handles_only
     [Errno::EBADF, Errno::EPIPE, Errno::EINVAL, IOError].each do |klass|
       assert Rubik::REPL::ConsoleIoErrors.transient?(klass.new("boom")), "#{klass} must be transient"
     end
+    refute Rubik::REPL::ConsoleIoErrors.transient?(EOFError.new("end of file"))
     refute Rubik::REPL::ConsoleIoErrors.transient?(RuntimeError.new("real bug"))
     refute Rubik::REPL::ConsoleIoErrors.transient?(NoMethodError.new("typo"))
   end
@@ -96,6 +103,11 @@ class TestReplConsoleEbadf < Minitest::Test
     assert_equal 4, lines.size
     assert_includes text, "frame3.rb:3"
     refute_includes text, "frame4.rb:4"
+  end
+
+  def test_describe_omits_trailing_colon_when_message_is_empty
+    error = RuntimeError.new("")
+    assert_equal "RuntimeError", Rubik::REPL::ConsoleIoErrors.describe(error, frames: 3)
   end
 
   def test_notice_write_swallows_transient_console_failure
@@ -127,18 +139,56 @@ class TestReplConsoleEbadf < Minitest::Test
     assert_raises(RuntimeError) { guard.print_safe_notice("hello", force: true) }
   end
 
-  def test_prompt_loop_keeps_going_on_console_ebadf
+  def test_safe_readline_returns_nil_and_loop_stops_on_reline_ebadf
     target = Target.new(BrokenOutput.new)
-    target.define_singleton_method(:safe_readline) { |*_args, **_kwargs| raise Errno::EBADF, "Bad file descriptor" }
+    target.define_singleton_method(:stop) { nil }
+    target.instance_variable_get(:@reline).define_singleton_method(:readline) do |*_args|
+      raise Errno::EBADF, "Bad file descriptor"
+    end
+    assert_nil target.safe_readline("rubik> ")
+
     logged = []
     result = Rubik::Log.stub(:error, ->(subsystem, message) { logged << [subsystem, message] }) do
       target.read_and_process_line([], nil, last_line_at: 1.0)
     end
 
+    assert_equal true, result[:stop]
+    assert_empty logged
+  end
+
+  def test_prompt_loop_stops_and_logs_once_on_console_ebadf_outside_safe_readline
+    target = Target.new(BrokenOutput.new)
+    target.define_singleton_method(:prepare_prompt_line) { |_h| raise Errno::EBADF, "Bad file descriptor" }
+    warned = []
+    errors = []
+    Rubik::Log.stub(:warn, ->(subsystem, message) { warned << [subsystem, message] }) do
+      Rubik::Log.stub(:error, ->(subsystem, message) { errors << [subsystem, message] }) do
+        2.times do
+          result = target.read_and_process_line([], nil, last_line_at: 1.0)
+          assert_equal true, result[:stop]
+          assert_equal [], result[:buffer]
+          assert_nil result[:delimiter]
+        end
+      end
+    end
+
+    assert_equal 1, warned.size, "a console fault must be logged once, not once per prompt"
+    assert_empty errors, "a transient console failure must never be reported as a REPL error"
+  end
+
+  def test_turn_execution_ioerror_is_not_swallowed_as_console_error
+    logged = []
+    result = Rubik::Log.stub(:error, ->(subsystem, message) { logged << [subsystem, message] }) do
+      target = Target.new(BrokenOutput.new)
+      target.define_singleton_method(:safe_readline) { |*_args, **_kwargs| "hello" }
+      target.define_singleton_method(:execute_input) { |_text| raise IOError, "socket closed" }
+      target.read_and_process_line([], nil, last_line_at: 1.0)
+    end
+
     assert_equal false, result[:stop]
-    assert_equal [], result[:buffer]
-    assert_nil result[:delimiter]
-    assert_empty logged, "a transient console failure must never be reported as a REPL error"
+    assert_equal 1, logged.size
+    assert_equal :repl, logged.first.first
+    assert_includes logged.first.last, "IOError: socket closed"
   end
 
   def test_prompt_loop_logs_real_bugs_once_with_class_and_message

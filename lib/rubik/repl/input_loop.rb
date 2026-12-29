@@ -104,19 +104,28 @@ module Rubik
           return process_accepted_line(line, multiline_buffer, heredoc_delimiter, now)
         end
 
-        flush_subagent_notices! if respond_to?(:flush_subagent_notices!)
-        @terminal_guard&.flush_notices!
-        current_prompt, boxed = prepare_prompt_line(!heredoc_delimiter.nil?)
-        restored_submission = !@prompt_restore.nil?
-        # Issue #754: the end-of-turn kick (request_reactive_wakeup! at
-        # teardown) can only inject while a readline is already active — at
-        # teardown nothing reads, so the kick was refused and the autonomous
-        # notice turn waited for a manual empty Enter. The fresh prompt
-        # retries the kick itself; heredoc/multiline collection is content,
-        # so a pending buffer keeps the wake deferred.
-        retry_wake = heredoc_delimiter.nil? && multiline_buffer.empty?
-        line = safe_readline(current_prompt, add_history: false, retry_wake: retry_wake)
-        @output.puts box_bottom_border if boxed
+        restored_submission = false
+        line = nil
+        begin
+          flush_subagent_notices! if respond_to?(:flush_subagent_notices!)
+          @terminal_guard&.flush_notices!
+          current_prompt, boxed = prepare_prompt_line(!heredoc_delimiter.nil?)
+          restored_submission = !@prompt_restore.nil?
+          # Issue #754: the end-of-turn kick (request_reactive_wakeup! at
+          # teardown) can only inject while a readline is already active — at
+          # teardown nothing reads, so the kick was refused and the autonomous
+          # notice turn waited for a manual empty Enter. The fresh prompt
+          # retries the kick itself; heredoc/multiline collection is content,
+          # so a pending buffer keeps the wake deferred.
+          retry_wake = heredoc_delimiter.nil? && multiline_buffer.empty?
+          line = safe_readline(current_prompt, add_history: false, retry_wake: retry_wake)
+          @output.puts box_bottom_border if boxed
+        rescue StandardError => e
+          raise unless ConsoleIoErrors.transient?(e)
+
+          ConsoleIoErrors.log_once(:prompt_loop_console_io, e)
+          return { stop: true, buffer: multiline_buffer, delimiter: heredoc_delimiter, last_line_at: last_line_at }
+        end
         return handle_eof(multiline_buffer, heredoc_delimiter) if line.nil? || line == "\x04" || line == "\x1a"
 
         # Plan 91 — paste-burst collection: when lines arrive faster than
@@ -139,22 +148,14 @@ module Rubik
 
         process_accepted_line(line, multiline_buffer, heredoc_delimiter, now)
       rescue Interrupt
-        begin
-          @output.puts "^C"
-        rescue StandardError => e
-          ConsoleIoErrors.log_once(:interrupt_echo, e)
-        end
+        ConsoleIoErrors.notice_write(:interrupt_echo) { @output.puts "^C" }
         Rubik::UI::InterruptHandler.restore_console_after_interrupt
         { stop: false, buffer: [], delimiter: nil, last_line_at: last_line_at }
       rescue StandardError => e
-        if ConsoleIoErrors.transient?(e)
-          ConsoleIoErrors.log_once(:prompt_loop_console_io, e)
-        else
-          ConsoleIoErrors.notice_write(:repl_error_report) do
-            @output.puts "[REPL Error] #{e.class}: #{e.message}"
-          end
-          Rubik::Log.error(:repl, "prompt loop error: #{ConsoleIoErrors.describe(e)}")
+        ConsoleIoErrors.notice_write(:repl_error_report) do
+          @output.puts "[REPL Error] #{e.class}: #{e.message}"
         end
+        Rubik::Log.error(:repl, "prompt loop error: #{ConsoleIoErrors.describe(e)}")
         { stop: false, buffer: [], delimiter: nil, last_line_at: last_line_at }
       end
 

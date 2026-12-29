@@ -10,12 +10,12 @@ module Rubik
     # are transient console failures, never prompt-loop bugs, so every prompt
     # site guards them narrowly and logs once instead of escaping.
     module ConsoleIoErrors
-      TRANSIENT = [Errno::EBADF, Errno::EPIPE, Errno::EINVAL, IOError].freeze
+      TRANSIENT = [Errno::EBADF, Errno::EPIPE, Errno::EINVAL].freeze
 
       module_function
 
       def transient?(error)
-        TRANSIENT.any? { |klass| error.is_a?(klass) }
+        error.instance_of?(IOError) || TRANSIENT.any? { |klass| error.is_a?(klass) }
       end
 
       # Rate-limited: an operator must see the first occurrence, not a flood.
@@ -39,7 +39,8 @@ module Rubik
       # the first frames so the next occurrence is diagnosable.
       def describe(error, frames: 5)
         trace = Array(error.backtrace).first(frames).map { |line| "  #{line}" }
-        header = "#{error.class}: #{error.message}"
+        message = error.message.to_s
+        header = message.empty? ? error.class.to_s : "#{error.class}: #{message}"
         ([header] + trace).join("\n")
       end
     end
