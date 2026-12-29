@@ -202,6 +202,18 @@ class TestPlatformSpawn1307 < Minitest::Test
     end
   end
 
+  def test_lsp_transport_spawn_wraps_errno_into_spawn_error
+    transport = Rubik::LSP::Transport.new(root_dir: @tmp, on_message: NOOP)
+    [Errno::ENOENT, Errno::ENOTDIR].each do |errno_class|
+      error = Open3.stub(:popen3, ->(*, **) { raise errno_class, "simulated #{errno_class}" }) do
+        assert_raises(Rubik::Platform::SpawnError) { transport.spawn([RbConfig.ruby, "--version"]) }
+      end
+      assert_kind_of errno_class, error.cause
+      assert_includes error.message, "LSP spawn failed for"
+      assert_includes error.message, errno_class.name
+    end
+  end
+
   # --- (e) spawn-level Errno surfaces as itself, not as handshake failed ----
 
   def test_lsp_client_start_logs_errno_as_a_spawn_failure
@@ -218,7 +230,8 @@ class TestPlatformSpawn1307 < Minitest::Test
 
     assert_equal 1, logged.size
     assert_equal :lsp, logged.first[0]
-    assert_includes logged.first[1], "spawn failed: Errno::ENOENT"
+    assert_includes logged.first[1], "spawn failed: Rubik::Platform::SpawnError"
+    assert_includes logged.first[1], "Errno::ENOENT"
     assert_includes logged.first[1], "simulated spawn failure"
     refute client.alive?
   end
@@ -235,7 +248,8 @@ class TestPlatformSpawn1307 < Minitest::Test
       end
     end
 
-    assert_includes logged.first[1], "spawn failed: Errno::ENOTDIR"
+    assert_includes logged.first[1], "spawn failed: Rubik::Platform::SpawnError"
+    assert_includes logged.first[1], "Errno::ENOTDIR"
   end
 
   # --- Issue #1310: remaining spawn sites -----------------------------------

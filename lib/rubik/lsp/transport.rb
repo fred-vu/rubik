@@ -68,7 +68,11 @@ module Rubik
         argv = Rubik::Platform::Spawn.prepare_argv(argv)
         Rubik::Platform::Spawn.validate_chdir!(@root_dir, context: "LSP server")
         Rubik::Platform::Spawn.validate_binary!(argv.first, context: "LSP server")
-        @stdin, @stdout, @stderr, @wait_thr = Open3.popen3(sanitized_spawn_env, *argv, chdir: @root_dir)
+        begin
+          @stdin, @stdout, @stderr, @wait_thr = Open3.popen3(sanitized_spawn_env, *argv, chdir: @root_dir)
+        rescue Errno::ENOENT, Errno::ENOTDIR => e
+          raise Rubik::Platform::SpawnError, "LSP spawn failed for #{argv.first}: #{e.class}: #{e.message}"
+        end
         @server_identity = Rubik::Platform.process_identity(@wait_thr.pid)
         # Binary mode: LSP framing is byte-exact. Text-mode pipes on Windows
         # translate CRLF→LF on read, so Content-Length counts and read(len)
