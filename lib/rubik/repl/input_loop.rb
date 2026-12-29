@@ -277,7 +277,9 @@ module Rubik
 
       def handle_eof(multiline_buffer, heredoc_delimiter)
         if heredoc_delimiter
-          @output.puts "\n[Rubik] Multiline input cancelled."
+          ConsoleIoErrors.notice_write(:multiline_cancel_notice) do
+            @output.puts "\n[Rubik] Multiline input cancelled."
+          end
           { stop: false, buffer: [], delimiter: nil }
         else
           stop
@@ -344,7 +346,9 @@ module Rubik
             CommandParser.command_block_lines(text).each { |line| submit_interactive_prompt(line) }
             return
           elsif CommandParser.bang_mixed_block?(text)
-            @output.puts MIXED_BANG_BLOCK_REFUSAL
+            ConsoleIoErrors.notice_write(:mixed_bang_block_refusal) do
+              @output.puts MIXED_BANG_BLOCK_REFUSAL
+            end
             return
           end
         end

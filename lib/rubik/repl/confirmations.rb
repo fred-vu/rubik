@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "console_io_errors"
+
 module Rubik
   module REPL
     # Interactive confirmation helpers mixed into Shell so every y/n prompt
@@ -27,15 +29,22 @@ module Rubik
         return run_guarded_prompt { Rubik::UI::Approvals.keypress_yes_no(self, prompt, default: default_answer, theme: @ui_theme) } if @ui_theme&.color?
 
         hint = default_answer.start_with?("y") ? "[Y/n]" : "[y/N]"
-        answer = run_guarded_prompt { @reline.readline("#{prompt} #{hint}: ", false) }
-        answer = default_answer if answer.nil? # EOF (Ctrl+D/Ctrl+Z) -> default
+        answer = begin
+          run_guarded_prompt { @reline.readline("#{prompt} #{hint}: ", false) }
+        rescue StandardError => e
+          raise unless ConsoleIoErrors.transient?(e)
+
+          ConsoleIoErrors.log_once(:confirmation_readline, e)
+          nil
+        end
+        answer = default_answer if answer.nil? # EOF (Ctrl+D/Ctrl+Z) or stale console -> default
         # Issue #985: NBSP-padded "yes" counts, invalid counts as blank
         # ("" -> default below, fail-closed) instead of raising.
         answer = Rubik::LLM::ToolCallId.trim_unicode_whitespace(answer.to_s).to_s.downcase
         answer.empty? ? default_answer : answer
       rescue Interrupt
         Rubik::UI::InterruptHandler.restore_console_after_interrupt
-        @output.puts "^C"
+        ConsoleIoErrors.notice_write(:confirmation_interrupt_echo) { @output.puts "^C" }
         default_answer
       end
 

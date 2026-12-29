@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "../config_reader"
+require_relative "console_io_errors"
 
 module Rubik
   module REPL
@@ -66,11 +67,13 @@ module Rubik
       # Plan 109: koleksiyon with_collecting içinde — reaktif bir uyandırma
       # Enter'ı yapıştırılan metne boş satır eklemez.
       def read_paste_block
-        @output.puts "[Rubik] Paste mode: paste the text, type '.' on its own to finish (Ctrl+C to cancel)."
+        ConsoleIoErrors.notice_write(:paste_banner) do
+          @output.puts "[Rubik] Paste mode: paste the text, type '.' on its own to finish (Ctrl+C to cancel)."
+        end
         lines = []
         collector = lambda do
           loop do
-            line = respond_to?(:safe_readline) ? safe_readline("paste > ", add_history: false) : @reline.readline("paste > ", false)
+            line = respond_to?(:safe_readline) ? safe_readline("paste > ", add_history: false) : read_paste_fallback("paste > ")
             break if line.nil? # EOF -> elimizdekiyle bitir
             break if ["\x04", "\x1a"].include?(line)
             break if line.strip == "."
@@ -84,6 +87,17 @@ module Rubik
           collector.call
         end
         lines.join("\n")
+      end
+
+      private
+
+      def read_paste_fallback(prompt)
+        @reline.readline(prompt, false)
+      rescue StandardError => e
+        raise unless ConsoleIoErrors.transient?(e)
+
+        ConsoleIoErrors.log_once(:paste_readline, e)
+        nil
       end
     end
   end

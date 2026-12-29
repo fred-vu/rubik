@@ -4,6 +4,9 @@ require_relative "../test_helper"
 require "rubik/repl/console_io_errors"
 require "rubik/repl/terminal_guard"
 require "rubik/repl/input_loop"
+require "rubik/repl/confirmations"
+require "rubik/repl/paste_support"
+require "rubik/repl/command_parser"
 
 # Regression guard for the Windows-only `[REPL Error] Errno::EBADF` leak: a
 # stale console handle must be treated as transient (log once, never escape),
@@ -189,6 +192,134 @@ class TestReplConsoleEbadf < Minitest::Test
     assert_equal 1, logged.size
     assert_equal :repl, logged.first.first
     assert_includes logged.first.last, "IOError: socket closed"
+  end
+
+  # Minimal Confirmations host with interactive_input? enabled.
+  class ConfirmationTarget
+    include Rubik::REPL::Confirmations
+
+    def initialize(output:, reline:)
+      @output = output
+      @reline = reline
+      @ui_theme = nil
+      @terminal_guard = nil
+      @runtime_manager = nil
+    end
+
+    def interactive_input? = true
+  end
+
+  # Minimal PasteSupport host WITHOUT safe_readline so the fallback path runs.
+  class PasteTarget
+    include Rubik::REPL::PasteSupport
+
+    def initialize(output:, reline:)
+      @output = output
+      @reline = reline
+      @terminal_guard = nil
+    end
+  end
+
+  def test_confirmation_readline_returns_default_on_transient_error
+    reline = Object.new
+    reline.define_singleton_method(:readline) { |*_args| raise Errno::EBADF, "Bad file descriptor" }
+    target = ConfirmationTarget.new(output: BrokenOutput.new, reline: reline)
+
+    warned = []
+    answer = Rubik::Log.stub(:warn, ->(subsystem, message) { warned << [subsystem, message] }) do
+      [target.ask_yes_no("Continue?", default: "y"), target.ask_yes_no("Continue?", default: "n")]
+    end
+
+    assert_equal ["y", "n"], answer
+    assert_equal 1, warned.size, "stale confirmation readline must log once"
+    assert_equal :repl, warned.first.first
+    assert_includes warned.first.last, "Errno::EBADF"
+  end
+
+  def test_confirmation_readline_propagates_non_transient_error
+    reline = Object.new
+    reline.define_singleton_method(:readline) { |*_args| raise "real bug" }
+    target = ConfirmationTarget.new(output: BrokenOutput.new, reline: reline)
+
+    assert_raises(RuntimeError) { target.ask_yes_no("Continue?", default: "n") }
+  end
+
+  def test_confirmation_interrupt_echo_survives_stale_console
+    reline = Object.new
+    reline.define_singleton_method(:readline) { |*_args| raise Interrupt }
+    output = BrokenOutput.new(error: Errno::EPIPE.new("Broken pipe"))
+    target = ConfirmationTarget.new(output: output, reline: reline)
+
+    warned = []
+    answer = Rubik::Log.stub(:warn, ->(subsystem, message) { warned << [subsystem, message] }) do
+      target.ask_yes_no("Continue?", default: "n")
+    end
+
+    assert_equal "n", answer
+    assert_equal 1, warned.size
+    assert_includes warned.first.last, "Errno::EPIPE"
+    refute_nil(output.writes.find { |kind, _| kind == :puts })
+  end
+
+  def test_paste_banner_and_fallback_readline_survive_transient_console_errors
+    output = BrokenOutput.new(error: Errno::EBADF.new("Bad file descriptor"))
+    lines = ["first line"]
+    reline = Object.new
+    reline.define_singleton_method(:readline) do |*_args|
+      line = lines.shift
+      raise Errno::EBADF, "Bad file descriptor" if line.nil?
+
+      line
+    end
+    target = PasteTarget.new(output: output, reline: reline)
+
+    warned = []
+    text = Rubik::Log.stub(:warn, ->(subsystem, message) { warned << [subsystem, message] }) do
+      target.read_paste_block
+    end
+
+    assert_equal "first line", text
+    assert_equal 2, warned.size, "banner and fallback readline each log once under their own keys"
+    refute_nil(output.writes.find { |kind, _| kind == :puts })
+  end
+
+  def test_paste_fallback_readline_propagates_non_transient_error
+    output = StringIO.new
+    reline = Object.new
+    reline.define_singleton_method(:readline) { |*_args| raise "real bug" }
+    target = PasteTarget.new(output: output, reline: reline)
+
+    assert_raises(RuntimeError) { target.read_paste_block }
+  end
+
+  def test_handle_eof_multiline_cancel_notice_survives_stale_console
+    output = BrokenOutput.new(error: Errno::EBADF.new("Bad file descriptor"))
+    target = Target.new(output)
+
+    warned = []
+    result = Rubik::Log.stub(:warn, ->(subsystem, message) { warned << [subsystem, message] }) do
+      target.handle_eof(["draft"], "EOF")
+    end
+
+    assert_equal({ stop: false, buffer: [], delimiter: nil }, result)
+    assert_equal 1, warned.size
+    assert_includes warned.first.last, "Errno::EBADF"
+    refute_nil(output.writes.find { |kind, _| kind == :puts })
+  end
+
+  def test_submit_mixed_bang_block_refusal_survives_stale_console
+    output = BrokenOutput.new(error: Errno::EPIPE.new("Broken pipe"))
+    target = Target.new(output)
+    target.define_singleton_method(:execute_input) { |_text| flunk "mixed bang block must not execute" }
+
+    warned = []
+    Rubik::Log.stub(:warn, ->(subsystem, message) { warned << [subsystem, message] }) do
+      target.submit_interactive_prompt("!status\njust prose")
+    end
+
+    assert_equal 1, warned.size
+    assert_includes warned.first.last, "Errno::EPIPE"
+    refute_nil(output.writes.find { |kind, _| kind == :puts })
   end
 
   def test_prompt_loop_logs_real_bugs_once_with_class_and_message
