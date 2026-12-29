@@ -13,11 +13,13 @@ class TestSubagentEditingAndTestIsolation < Minitest::Test
     )
     @config = Rubik::Config.new
     @config.set("subagents.auto_apply_buffer", true)
+    @bus = Rubik::EventBus.new
     @supervisor = Rubik::Orchestrator::Subagent::Supervisor.new(
       root_context: @root_context,
       buffer_manager: @buffer_manager,
       tool_registry: @tool_registry,
       config: @config,
+      event_bus: @bus,
       root_dir: @tmpdir
     )
   end
@@ -25,6 +27,7 @@ class TestSubagentEditingAndTestIsolation < Minitest::Test
   def teardown
     @supervisor&.shutdown_all
     @root_context&.dispose unless @root_context&.disposed?
+    @bus&.stop
     # remove_temp_dir retries EACCES: a subagent worker thread's ensure
     # block (transcript save) can still hold a file when teardown fires.
     remove_temp_dir(@tmpdir) if File.directory?(@tmpdir)
@@ -97,6 +100,8 @@ class TestSubagentEditingAndTestIsolation < Minitest::Test
   def test_subagent_auto_applies_buffer_on_completion
     target_file = File.join(@tmpdir, "persist_test.rb")
     File.write(target_file, "original content\n")
+    completed = Queue.new
+    @bus.subscribe(Rubik::Orchestrator::Subagent::Notices::COMPLETED_EVENT) { |payload| completed << payload }
 
     # Hold the branch worker mid-flight, dirty its branch buffer, then
     # release it to a done response: the REAL completion choreography
@@ -118,6 +123,8 @@ class TestSubagentEditingAndTestIsolation < Minitest::Test
     wait_until { inst.terminal_and_settled? }
 
     assert_equal "updated content from branch\n", File.read(target_file)
+    assert wait_until { !completed.empty? }
+    assert_equal ["persist_test.rb"], completed.pop[:applied_files]
   end
 
   def test_completion_applies_buffer_when_mode_on_finish_and_flag_off

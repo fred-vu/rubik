@@ -30,13 +30,10 @@ module Rubik
     # strings out.
     module AutoApply
       MODE_KEY = "buffer.auto_apply"           # config/defaults.rb: "manual"
-      FLAG_KEY = "subagents.auto_apply_buffer" # config/defaults.rb: true
+      FLAG_KEY = "subagents.auto_apply_buffer" # config/defaults.rb: false
 
-      # Defensive defaults for config-less hosts (tests, embedded). The
-      # flag default deliberately diverges from defaults.rb's true: a nil
-      # config reads as OFF so a config-less Supervisor never writes disk
-      # (the merge-without-apply pin, test_subagent_orchestration.rb).
-      # Pinned by name in test_auto_apply_policy.rb — do not "unify".
+      # Config-less hosts and standard sessions both require an explicit
+      # opt-in to override the buffer mode for subagents.
       DEFAULT_MODE = "manual"
       DEFAULT_FLAG = false
 

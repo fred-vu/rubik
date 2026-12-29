@@ -170,7 +170,7 @@ module Rubik
           "max_total_steps" => 256, # Hard per-run ceiling across the initial allocation and all grants.
           "provider_concurrency" => 2,
           "budget_wait_timeout" => 180,
-          "auto_apply_buffer" => true,
+          "auto_apply_buffer" => false,
           "network_retry_count" => 3,
           "network_backoff_base" => 0.5,
           "error_wait_timeout" => 300,

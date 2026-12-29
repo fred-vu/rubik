@@ -103,13 +103,13 @@ class TestAutoApplyPolicy < Minitest::Test
     assert_equal Rubik::Config::Defaults::DEFAULT_CONFIG.dig("buffer", "auto_apply"), AA::DEFAULT_MODE
   end
 
-  def test_defensive_subagent_flag_default_diverges_from_yaml_by_design
-    # defaults.rb ships true (production wiring always passes a real
-    # Config), but a config-less host must read OFF so a nil-config
-    # Supervisor never writes disk (merge-without-apply pin,
-    # test_subagent_orchestration.rb). Do not "unify" these.
-    assert_equal true, Rubik::Config::Defaults::DEFAULT_CONFIG.dig("subagents", "auto_apply_buffer")
-    assert_equal false, AA::DEFAULT_FLAG
+  def test_default_manual_mode_keeps_subagent_edits_staged
+    config = Rubik::Config.new(root_dir: @temp_root, home_dir: @temp_home)
+    refute AA.subagent_flag_on?(config)
+    refute AA.apply?(config, trigger: :pre_execution, subagent: true, tool: "run_tests")
+    refute AA.apply?(config, trigger: :finish, subagent: true)
+    refute AA.apply?(config, trigger: :completion, subagent: true)
+    assert AA.apply?({ "subagents.auto_apply_buffer" => true }, trigger: :completion, subagent: true)
   end
 
   def test_test_class_tool_vocabulary

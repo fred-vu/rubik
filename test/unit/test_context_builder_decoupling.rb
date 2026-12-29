@@ -30,6 +30,18 @@ class TestContextBuilderDecoupling < Minitest::Test
     assert_includes prompt, "auto"
   end
 
+  def test_buffer_context_shows_explicit_subagent_override
+    config = { "buffer" => { "auto_apply" => "manual" }, "subagents" => { "auto_apply_buffer" => true } }
+    services = Rubik::Prompt::Services.new(config: config)
+    prompt = Rubik::Prompt::ContextBuilder.build_system_context(services: services)
+    assert_includes prompt, "<buffer_status dirty=\"false\" auto_apply=\"manual\" subagent_auto_apply=\"always\">"
+
+    blocked = config.merge("buffer" => { "auto_apply" => "always", "model_can_apply" => false })
+    services = Rubik::Prompt::Services.new(config: blocked)
+    prompt = Rubik::Prompt::ContextBuilder.build_system_context(services: services)
+    assert_includes prompt, "<buffer_status dirty=\"false\" auto_apply=\"manual\">"
+  end
+
   def test_view_with_only_commands_renders_them
     services = Rubik::Prompt::Services.new(
       commands: { "deploy" => { description: "Deploy to prod", custom: true } }

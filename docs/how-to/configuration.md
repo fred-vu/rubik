@@ -933,8 +933,10 @@ subagents:
   default_max_steps: 88
   # Hard lifetime budget per subagent across its initial allocation and all grants:
   max_total_steps: 256
-  # Auto-write the buffer to disk when a subagent completes successfully or before tests:
-  auto_apply_buffer: true
+  # Subagents follow buffer.auto_apply by default. Set true to use always
+  # for subagents, including before tests and on successful completion.
+  # buffer.model_can_apply: false disables both automatic paths.
+  auto_apply_buffer: false
   # Automatically wake the idle agent (agent-0) on subagent completion/pause/
   # error/message/question events (reactive wakeup); false = notifications
   # are only seen on the next user turn (legacy behavior):

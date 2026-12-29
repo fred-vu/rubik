@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "../platform"
+require_relative "../config_reader"
 require_relative "../shell_resolver"
 # All doctrine prose (rules, headers, guidance) lives in Prompt::Doctrine;
 # this module is the assembler: structure + service data only.
@@ -30,8 +31,8 @@ module Rubik
         WorkspaceSections.build_workspace_xml(context_index, root_dir)
       end
 
-      def self.build_buffer_xml(buffer_manager = nil, snapshot_store = nil, auto_apply: "manual")
-        WorkspaceSections.build_buffer_xml(buffer_manager, snapshot_store, auto_apply: auto_apply)
+      def self.build_buffer_xml(buffer_manager = nil, snapshot_store = nil, auto_apply: "manual", subagent_auto_apply: nil)
+        WorkspaceSections.build_buffer_xml(buffer_manager, snapshot_store, auto_apply: auto_apply, subagent_auto_apply: subagent_auto_apply)
       end
 
       def self.build_commands_xml(shell_or_commands = nil)
@@ -84,8 +85,10 @@ module Rubik
         workspace_xml = build_workspace_xml(svc.context_index, svc.root_dir)
         sections << workspace_xml unless workspace_xml.empty?
 
-        auto_apply_mode = svc.config&.fetch("buffer.auto_apply", "manual") || "manual"
-        buffer_xml = build_buffer_xml(svc.buffer_manager, svc.snapshot_store, auto_apply: auto_apply_mode)
+        can_apply = Rubik::Config.get(svc.config, "buffer.model_can_apply", true) != false
+        auto_apply_mode = can_apply ? Rubik::Config.get(svc.config, "buffer.auto_apply", "manual") : "manual"
+        subagent_mode = "always" if can_apply && Rubik::Config.get(svc.config, "subagents.auto_apply_buffer") == true
+        buffer_xml = build_buffer_xml(svc.buffer_manager, svc.snapshot_store, auto_apply: auto_apply_mode, subagent_auto_apply: subagent_mode)
         sections << buffer_xml unless buffer_xml.empty?
 
         lsp_xml = build_lsp_xml(svc.lsp_manager, allowed_roots: DiagnosticsSections.prompt_allowed_roots(svc.buffer_manager))

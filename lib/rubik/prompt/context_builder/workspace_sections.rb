@@ -69,7 +69,7 @@ module Rubik
           XML
         end
 
-        def self.build_buffer_xml(buffer_manager = nil, snapshot_store = nil, auto_apply: "manual")
+        def self.build_buffer_xml(buffer_manager = nil, snapshot_store = nil, auto_apply: "manual", subagent_auto_apply: nil)
           dirty = buffer_manager&.dirty? || false
           dirty_list = if buffer_manager.nil?
                          []
@@ -111,8 +111,9 @@ module Rubik
                      ""
                    end
 
+          override = " subagent_auto_apply=\"#{Rubik::Platform.xml_escape(subagent_auto_apply)}\"" if subagent_auto_apply
           <<~XML.strip
-            <buffer_status dirty="#{dirty}" auto_apply="#{auto_apply}">
+            <buffer_status dirty="#{dirty}" auto_apply="#{Rubik::Platform.xml_escape(auto_apply)}"#{override}>
               <dirty_files count="#{dirty_list.size}">#{dirty_section}</dirty_files>
               <snapshot_count>#{snap_count}</snapshot_count>#{conflict_section}#{notice}
             </buffer_status>
