@@ -1459,8 +1459,13 @@ class TestSubagentOrchestration < Minitest::Test
     assert outcome.settled?, "waiter must observe a settled execution"
     assert_operator Time.now - released_at, :<, 1.0, "waiter must be woken by the completion broadcast, not its timeout"
     assert_equal :reaped, Timeout.timeout(2) { later_steps.pop }, "later choreography steps must still run"
-    event, payload = Timeout.timeout(2) { notices.pop }
-    assert_equal Rubik::Orchestrator::Subagent::Notices::COMPLETED_EVENT, event
+    completed_event, payload = Timeout.timeout(2) do
+      loop do
+        ev, data = notices.pop
+        break [ev, data] if ev == Rubik::Orchestrator::Subagent::Notices::COMPLETED_EVENT
+      end
+    end
+    assert_equal Rubik::Orchestrator::Subagent::Notices::COMPLETED_EVENT, completed_event
     assert_equal inst.id, payload[:id]
     assert_equal :completed, payload[:state]
   ensure

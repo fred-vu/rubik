@@ -14,20 +14,16 @@ module Rubik
       module LifecycleEvents
         module_function
 
-        # Synchronous emission via Notices.emit (outside locks) so spawn /
-        # redeploy callers and FIFO subscribers observe prior queued
-        # state_changed events as already delivered.
         def started(inst, event_bus)
           return if event_bus.nil? || inst.nil?
 
+          fallback = "[Subagent] '#{inst.id}' started event emit failed"
           payload = build_payload(inst, state: inst.state)
-          Notices.emit(event_bus, Rubik::Events::SUBAGENT_STARTED, payload,
-                       fallback: "[Subagent] '#{inst.id}' started event emit failed")
+          publish(event_bus, Rubik::Events::SUBAGENT_STARTED, payload, fallback: fallback)
+        rescue StandardError => e
+          Rubik::Log.warn(:orchestrator, "#{fallback} (#{e.class}: #{e.message})")
         end
 
-        # Non-blocking post via Dispatcher#post so Lifecycle#transition! can
-        # safely report every state edge even when an outer caller holds the
-        # instance or supervisor monitor (avoids sync_drain deadlocks).
         def state_changed(inst, event_bus, from_state:, to_state:)
           return if event_bus.nil? || inst.nil?
 
@@ -35,14 +31,19 @@ module Rubik
           return if from_state.nil? || to_state.nil? || from_state.to_sym == to_state.to_sym
 
           payload = build_payload(inst, state: to_state, from_state: from_state, to_state: to_state)
-          if event_bus.respond_to?(:post)
-            event_bus.post(Rubik::Events::SUBAGENT_STATE_CHANGED, payload,
-                           subsystem: Notices::SUBSYSTEM, level: :info)
-          else
-            Notices.emit(event_bus, Rubik::Events::SUBAGENT_STATE_CHANGED, payload, fallback: fallback)
-          end
+          publish(event_bus, Rubik::Events::SUBAGENT_STATE_CHANGED, payload, fallback: fallback)
         rescue StandardError => e
           Rubik::Log.warn(:orchestrator, "#{fallback} (#{e.class}: #{e.message})")
+        end
+
+        # Non-blocking post via Dispatcher#post avoids sync_drain stalls on
+        # spawn_batch ordering and monitor deadlocks inside Lifecycle#transition!.
+        def publish(event_bus, event, payload, fallback:)
+          if event_bus.respond_to?(:post)
+            event_bus.post(event, payload, subsystem: Notices::SUBSYSTEM, level: :info)
+          else
+            Notices.emit(event_bus, event, payload, fallback: fallback)
+          end
         end
 
         # Minimal sanitized payload: never includes raw prompts, system
