@@ -47,6 +47,7 @@ module Rubik
       def_delegator :@breaker, :reset!, :reset_circuit!
       def_delegator :@context_binding, :registered_disposable_langs
       def_delegator :@status_report, :summary, :status_summary
+      def_delegator :@status_report, :running_languages
       def_delegators :@delegation,
                      :sync_buffer_file, :did_save_file, :did_close_file, :sync_buffer_file_if_needed,
                      :diagnostics_for, :diagnostics_snapshot_for, :wait_for_diagnostics,

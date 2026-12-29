@@ -19,8 +19,11 @@ module Rubik
         def self.build_lsp_xml(lsp_manager = nil, max_diagnostics: 50, allowed_roots: nil)
           return "" unless lsp_manager&.enabled?
 
-          summary = lsp_manager.status_summary
-          active_servers = summary[:servers].select { |_k, v| v[:running] }.keys
+          active_servers = if lsp_manager.respond_to?(:running_languages)
+                             lsp_manager.running_languages
+                           else
+                             lsp_manager.status_summary[:servers].select { |_k, v| v[:running] }.keys
+                           end
 
           # Diagnostics from a scratch copy outside every authorized root must
           # not be presented as workspace source (issue #721). Default to the

@@ -77,12 +77,13 @@ module Rubik
         end
 
         def respond_to?(method_name, include_private = false) # rubocop:disable Style/OptionalBooleanParameter
-          return @lsp_manager.respond_to?(method_name, include_private) if [:enabled?, :status_summary, :root_dir, :all_diagnostics].include?(method_name)
+          return @lsp_manager.respond_to?(method_name, include_private) if [:enabled?, :running_languages, :status_summary, :root_dir, :all_diagnostics].include?(method_name)
 
           super
         end
 
         def enabled? = @lsp_manager.enabled?
+        def running_languages = @lsp_manager.running_languages
         def status_summary = @lsp_manager.status_summary
         def root_dir = @lsp_manager.root_dir
         def all_diagnostics = @snapshot.all_diagnostics

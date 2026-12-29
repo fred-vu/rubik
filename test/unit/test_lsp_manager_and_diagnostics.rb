@@ -556,4 +556,44 @@ class TestLSPManagerAndDiagnostics < Minitest::Test
     assert_nil ctx.get("lsp:python"), "Dead client detection must unprovide lsp:python coeffect"
     refute disposable_langs.key?("python"), "Dead client detection must clear registered_disposable_langs tracking"
   end
+
+  def test_running_languages_and_build_lsp_xml_skip_status_summary_discovery
+    @config.set("lsp.enabled", true)
+    manager = Rubik::LSP::Manager.new(config: @config, root_dir: @temp_dir)
+
+    rust_client = Rubik::LSP::Client.new("rust", root_dir: @temp_dir, server_cmd: "rust-analyzer")
+    go_client = Rubik::LSP::Client.new("go", root_dir: @temp_dir, server_cmd: "gopls")
+    idle_client = Rubik::LSP::Client.new("ruby", root_dir: @temp_dir, server_cmd: "ruby-lsp")
+    manager.clients["rust"] = rust_client
+    manager.clients["go"] = go_client
+    manager.clients["ruby"] = idle_client
+    fake_connected_lsp_client!(rust_client)
+    fake_connected_lsp_client!(go_client)
+
+    assert_equal ["go", "rust"], manager.running_languages
+
+    manager.define_singleton_method(:status_summary) do
+      raise "build_lsp_xml must not call status_summary (triggers full PATH discovery)"
+    end
+    xml = Rubik::Prompt::ContextBuilder.build_lsp_xml(manager)
+    assert_includes xml, 'active_servers="go, rust"'
+    assert_includes xml, 'clean="true"'
+
+    # LoopPromptSync snapshot must also expose running_languages so Loop#run stays off status_summary.
+    snapshot = Rubik::Orchestrator::LoopPromptSync::PromptEnvSnapshot.new(ast_graph: nil, lsp_manager: manager)
+    view = snapshot.lsp_manager_view
+    assert view.respond_to?(:running_languages)
+    assert_equal ["go", "rust"], view.running_languages
+    assert_includes Rubik::Prompt::ContextBuilder.build_lsp_xml(view), 'active_servers="go, rust"'
+
+    # Duck-typed fakes implementing only status_summary still fall back cleanly through LspManagerSnapshot.
+    legacy = Object.new
+    legacy.define_singleton_method(:enabled?) { true }
+    legacy.define_singleton_method(:root_dir) { @temp_dir }
+    legacy.define_singleton_method(:all_diagnostics) { {} }
+    legacy.define_singleton_method(:status_summary) { { servers: { "ruby" => { running: true } } } }
+    legacy_view = Rubik::Orchestrator::LoopPromptSync::PromptEnvSnapshot.new(ast_graph: nil, lsp_manager: legacy).lsp_manager_view
+    refute legacy_view.respond_to?(:running_languages)
+    assert_includes Rubik::Prompt::ContextBuilder.build_lsp_xml(legacy_view), 'active_servers="ruby"'
+  end
 end

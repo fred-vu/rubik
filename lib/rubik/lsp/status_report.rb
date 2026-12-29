@@ -16,6 +16,12 @@ module Rubik
         @clients_snapshot = clients_snapshot
       end
 
+      # Lock-cheap, deterministic running server keys — avoids summary's full
+      # PATH/binary discovery across all languages when building the prompt.
+      def running_languages
+        @clients_snapshot.call.select { |_lang, client| client&.running }.keys.sort
+      end
+
       def summary
         # Snapshot the registry so a hung handshake for one language cannot
         # block status rendering for the others (issue #716).
