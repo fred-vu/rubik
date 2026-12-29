@@ -6,6 +6,55 @@ commits, 2026-08-23 → 2026-10-09, see `git log`).
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.26.0] - 2026-12-29
+
+Block-buffered full Markdown rendering in the live chat stream, GFM
+preprocessing, and lazy loading of heavy boot dependencies reduce startup cost
+while atomic tool-call history units harden provider compatibility.
+
+### Added
+
+- **Block-buffered live Markdown rendering:** the enabled live path buffers
+  complete lines into `MarkdownBlockSplitter` blocks and renders each
+  provably-complete block via `TTY::Markdown.parse` — the same full renderer as
+  batch `render_document` — so italics, links, blockquotes, GFM tables, thematic
+  breaks, and fenced code render live instead of leaking raw markers. Partial
+  chunks are never parsed; `MAX_PENDING_BYTES` overflow flushes buffered blocks
+  first and falls back to the legacy line renderer only for oversized
+  newline-free chunks, resetting the splitter on fence close (#1290, #1291).
+- **GFM Markdown preprocessor:** `Rubik::UI::MarkdownPreprocessor` adds
+  strikethrough (SGR 9/29 via control-char sentinels), task-list glyphs, and
+  bare autolinks outside code spans, fences, and existing links, shared by both
+  live streaming and batch rendering while keeping disabled/non-color
+  passthrough byte-identical (#1294, #1299).
+
+### Performance
+
+- **Lazy boot dependencies:** defer `tty-markdown` (and transitive `rouge`, 73
+  files) in `MarkdownStream` and `tree_sitter_language_pack` (and transitive
+  `sorbet-runtime`, ~94–101 files) in `AST::GrammarPack` behind mutex-guarded
+  loaders, with cached `LoadError` and serialized default-pack initialization
+  (#1300, #1303).
+- **AST cache fingerprints:** `CacheStore` checks whether cached entries
+  actually use tree-sitter before calling `TreeSitterExtractor.available?`,
+  rejects NUL-byte `rel_path` keys, and compares only the version prefix for
+  Ruby-only caches so legacy headers stay loadable (#1306).
+
+### Fixed
+
+- **History and tool-call parity:** group history into atomic
+  `assistant(tool_calls)` + `tool` units, drop orphan or mismatched tool rows,
+  and synthesize deterministic interrupted results for unanswered tool calls so
+  strict OpenAI, Anthropic, and OpenAI Responses endpoints stop rejecting turns
+  with HTTP 400 (#1298, #1304).
+- **UI render parity:** route batch `render_document` through
+  `MarkdownBlockSplitter` and the shared `parse_block_or_fallback` helper so
+  consecutive headings, fence indentation, blockquote spacing, and empty fences
+  behave identically in live and batch modes (#1295, #1299).
+- **Tool contract inheritance:** `BaseTool.requires` walks ancestor classes up
+  to (excluding) `BaseTool`, so `REQUIRES` declared on intermediate bases such
+  as `BaseLSPTool` propagates to concrete subclasses (#1297).
+
 ## [0.25.0] - 2026-12-28
 
 The embedder-contract minor: non-TTY host applications can now register and run
@@ -2899,7 +2948,8 @@ installation section.
 - Context: serialized index mutations, snapshot-outside-lock reconcile,
   streaming-first truncation.
 
-[Unreleased]: https://github.com/ozgurulukir/rubik/compare/v0.25.0...HEAD
+[Unreleased]: https://github.com/ozgurulukir/rubik/compare/v0.26.0...HEAD
+[0.26.0]: https://github.com/ozgurulukir/rubik/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/ozgurulukir/rubik/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/ozgurulukir/rubik/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/ozgurulukir/rubik/compare/v0.22.0...v0.23.0
