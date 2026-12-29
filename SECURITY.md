@@ -45,11 +45,13 @@ classifier in `lib/rubik/security/classifier/`.
 
 The agent's [`run_command` tool](lib/rubik/tools/builtins/exec.rb) applies this gate to
 foreground and background commands before execution; background tasks are checked again
-when spawned. The gate is a policy check, not an interactive approval step: commands that
-pass it—including those classified as `readonly`, `local_effects`, or `external_effects`,
-configured safe probes, and commands covered by an operator allowlist—run without a
-separate per-command human prompt. Dangerous, unknown, and ambiguously parsed commands
-are blocked unless an operator allowlist entry applies; the catastrophic fallback block
+when spawned. The gate is a policy check with an operator-only escalation for unknown
+commands: commands that pass it—including those classified as `readonly`,
+`local_effects`, or `external_effects`, configured safe probes, and commands covered by
+an operator allowlist—run without a separate per-command human prompt. Dangerous,
+unknown, and ambiguously parsed commands are blocked by default; an operator allowlist
+entry, an operator-authored `security.auto_approve` envelope, or an interactive human
+approval of an unknown command may admit them, while catastrophic fallback block
 patterns remain non-bypassable. Buffer approval settings do not change this command
 behavior.
 
@@ -64,9 +66,15 @@ behavior.
    fork bombs, `shutdown`/`reboot`, destructive Windows cmdlets and `format`, and the
    pipe-to-interpreter RCE shape (`curl|wget ... | sh`). Allowlisting cannot bypass it.
 3. **Fail-closed unknown handling.** A binary absent from the rule database classifies as
-   `unknown` and is blocked. The block message points at the
-   operator valve. The only sanctioned `allow_unknown: true` call site is the internal
-   synthesis pre-check (see Synthesis Gates).
+   `unknown` and is blocked in non-interactive sessions; the block message points at the
+   operator valves. An interactive human operator may approve the command (`deny`
+   default mode's legacy prompt or `ask` mode); that approval is single-use and carries
+   across the Windows cmd/pwsh re-gate after all catastrophic checks pass. In `auto`/
+   `allow` mode, `security.auto_approve` envelope entries are the non-interactive valve,
+   and `security.command_allowlist` applies across modes; workspace-trust discovery of a
+   recognized single-command candidate also admits (`workspace_trust_discovery` audit).
+   The only sanctioned `allow_unknown: true` call site is the internal synthesis pre-check
+   (see Synthesis Gates).
 4. **Operator allowlist.** `security.command_allowlist` holds token-prefix entries, e.g.
    `node` (broad) or `node scripts/lint.js` (narrow — preferred). An entry rescues a
    blocked command only if it covers EVERY segment recursively — pipeline inners, wrapper
@@ -76,7 +84,9 @@ behavior.
 5. **Safe probes.** With `security.allow_safe_probes: true` (default), a single command
    whose arguments are exclusively `--version`, `-v`, `--help`, or `-h` is exempted — the
    fallback regex still runs. Unknown binaries get no probe exemption: their `--version`
-   still executes an unvetted binary; the allowlist is the valve.
+   still executes an unvetted binary; admission requires an operator valve from item 3
+   (allowlist, interactive approval, `security.auto_approve` in `auto`/`allow` mode, or
+   workspace-trust discovery).
 6. **Operator approval envelope.** `security.approval_mode` (`deny` / `ask` / `auto` /
    `allow`, both operator-only keys) can narrow the unknown-command denial through the
    `security.auto_approve` envelope. Envelope entries match **whole words**, case

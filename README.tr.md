@@ -21,7 +21,10 @@ ile çalışma zamanını Ruby uygulamalarına gömebilir.
 
 Rubik, terminalde bir kodlama ajanı isteyen ve değişikliklerin diske nasıl
 uygulanacağını denetlemek isteyen geliştiriciler içindir. OpenAI uyumlu
-sağlayıcıları, Anthropic'i ve yerel Ollama'yı destekler. Güvenlik denetimleri ve
+sağlayıcıları, Anthropic'i ve yerel Ollama'yı destekler. Sınıflandırılamayan
+komutlar varsayılan olarak fail-closed engellenir; bunları yalnızca operatör
+kontrollü vanalar—etkileşimli onay, allowlist, onay envelope'ı veya çalışma alanı
+güven keşfi—geçirebilir ve felaket kontrolleri aşılamaz. Güvenlik denetimleri ve
 isteğe bağlı işletim sistemi sandbox'ı için [Güvenlik](SECURITY.md) belgesine bakın.
 
 ## Hızlı başlangıç
