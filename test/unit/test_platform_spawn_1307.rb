@@ -1,0 +1,191 @@
+# frozen_string_literal: true
+
+require_relative "../test_helper"
+require "minitest/mock"
+
+# Issue #1307: spawning a forward-slashed .cmd/.bat shim on Windows made the
+# child print "The system cannot find the path specified." before any pipe was
+# wired, so the operator only ever saw "handshake failed: <class>: <message>".
+# These tests pin the spawn-boundary guard (Rubik::Platform::Spawn), the stderr
+# tail now attached to the failure log, and that a spawn-level Errno surfaces
+# as itself instead of as a generic handshake failure. Platform-specific
+# behaviour is asserted through the injectable windows: argument so the suite
+# is not dead on a POSIX CI box.
+class TestPlatformSpawn1307 < Minitest::Test
+  NOOP = ->(*_args) {}
+
+  def setup
+    @tmp = Dir.mktmpdir("rubik_spawn_1307")
+  end
+
+  def teardown
+    remove_temp_dir(@tmp) if File.directory?(@tmp)
+  end
+
+  # --- (c) Windows backslash normalisation helper ---------------------------
+
+  def test_normalize_binary_flips_slashes_only_on_windows
+    assert_equal "C:\\Tools\\ruby-lsp.cmd",
+                 Rubik::Platform::Spawn.normalize_binary("C:/Tools/ruby-lsp.cmd", windows: true)
+    assert_equal "C:/Tools/ruby-lsp.cmd",
+                 Rubik::Platform::Spawn.normalize_binary("C:/Tools/ruby-lsp.cmd", windows: false)
+  end
+
+  def test_prepare_argv_rewrites_argv0_only_and_never_mutates_the_input
+    argv = ["C:/Tools/ruby-lsp.cmd", "--stdio", "a/b/c"]
+    prepared = Rubik::Platform::Spawn.prepare_argv(argv, windows: true)
+
+    assert_equal "C:\\Tools\\ruby-lsp.cmd", prepared[0]
+    assert_equal ["--stdio", "a/b/c"], prepared[1..]
+    assert_equal "C:/Tools/ruby-lsp.cmd", argv[0], "input argv must not be mutated in place"
+  end
+
+  # --- (a) chdir validation before Open3.popen3 -----------------------------
+
+  def test_validate_chdir_raises_catchable_error_for_a_missing_directory
+    missing = File.join(@tmp, "no-such-dir")
+    logged = []
+    error = nil
+    Rubik::Log.stub(:error, ->(area, message) { logged << [area, message] }) do
+      error = assert_raises(Rubik::Error) do
+        Rubik::Platform::Spawn.validate_chdir!(missing, context: "LSP server")
+      end
+    end
+
+    assert_kind_of Rubik::Platform::SpawnError, error
+    assert_includes error.message, "working directory does not exist"
+    assert_includes error.message, missing
+    assert_equal 1, logged.size, "the missing chdir must be reported through Rubik::Log"
+    assert_equal :platform, logged.first[0]
+  end
+
+  def test_validate_chdir_accepts_nil_and_an_existing_directory
+    assert_nil Rubik::Platform::Spawn.validate_chdir!(nil, context: "x")
+    assert_equal @tmp, Rubik::Platform::Spawn.validate_chdir!(@tmp, context: "x")
+  end
+
+  # --- (e) TOCTOU revalidation of argv[0] ----------------------------------
+
+  def test_validate_binary_raises_when_a_resolved_path_vanished
+    gone = File.join(@tmp, "ruby-lsp.cmd")
+    Rubik::Log.stub(:error, NOOP) do
+      error = assert_raises(Rubik::Platform::SpawnError) do
+        Rubik::Platform::Spawn.validate_binary!(gone, context: "LSP server")
+      end
+      assert_includes error.message, "no longer exists"
+    end
+  end
+
+  def test_validate_binary_leaves_bare_path_lookup_names_alone
+    assert_equal "ruby", Rubik::Platform::Spawn.validate_binary!("ruby", context: "x")
+    assert_nil Rubik::Platform::Spawn.validate_binary!(nil, context: "x")
+  end
+
+  # --- (b)/(e) failure summary carries the child's stderr tail ---------------
+
+  def test_failure_summary_labels_spawn_errors_and_appends_the_stderr_tail
+    error = Errno::ENOENT.new("No such file or directory - C:/Tools/ruby-lsp.cmd")
+    line = Rubik::Platform::Spawn.failure_summary(
+      error, ["The system cannot find the path specified.", "  "]
+    )
+
+    assert_includes line, "spawn failed: Errno::ENOENT"
+    assert_includes line, "The system cannot find the path specified."
+    refute_match(/\bhandshake failed\b/, line, "a spawn-level failure must not read as a handshake failure")
+  end
+
+  def test_failure_summary_keeps_handshake_label_for_non_spawn_errors
+    line = Rubik::Platform::Spawn.failure_summary(ArgumentError.new("protocol boom"), [])
+
+    assert_equal "handshake failed: ArgumentError: protocol boom", line
+  end
+
+  def test_failure_summary_treats_spawn_error_as_a_spawn_failure
+    line = Rubik::Platform::Spawn.failure_summary(Rubik::Platform::SpawnError.new("bad chdir"))
+
+    assert_includes line, "spawn failed: Rubik::Platform::SpawnError: bad chdir"
+  end
+
+  # --- (b) IoDrain bounded tail ---------------------------------------------
+
+  def test_io_drain_keeps_a_bounded_tail_that_survives_stop
+    rd, wr = IO.pipe
+    drain = Rubik::Platform::IoDrain.start(rd)
+    wr.write((1..400).map { |i| "line-#{i}\n" }.join)
+    wr.close
+
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2
+    sleep 0.02 until drain.tail.any? { |l| l.include?("line-400") } ||
+                     Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+    drain.stop
+
+    tail = drain.tail
+    refute_empty tail
+    assert tail.size <= Rubik::Platform::IoDrain::TAIL_LIMIT, "tail must stay bounded"
+    assert_includes tail.last, "line-400"
+    rd.close unless rd.closed?
+  end
+
+  # --- (a)/(e) LSP Transport spawn boundary ---------------------------------
+
+  def test_lsp_transport_spawn_refuses_a_missing_chdir_before_popen3
+    transport = Rubik::LSP::Transport.new(root_dir: File.join(@tmp, "missing"), on_message: NOOP)
+    called = false
+    boom = lambda do |*, **|
+      called = true
+      raise "popen3 must not be reached"
+    end
+    Rubik::Log.stub(:error, NOOP) do
+      Open3.stub(:popen3, boom) do
+        assert_raises(Rubik::Platform::SpawnError) { transport.spawn([RbConfig.ruby, "--version"]) }
+      end
+    end
+
+    refute called, "Open3.popen3 must be gated behind the chdir check"
+  end
+
+  def test_lsp_transport_spawn_refuses_a_vanished_binary
+    transport = Rubik::LSP::Transport.new(root_dir: @tmp, on_message: NOOP)
+    Rubik::Log.stub(:error, NOOP) do
+      assert_raises(Rubik::Platform::SpawnError) do
+        transport.spawn([File.join(@tmp, "gone.cmd"), "--stdio"])
+      end
+    end
+  end
+
+  # --- (e) spawn-level Errno surfaces as itself, not as handshake failed ----
+
+  def test_lsp_client_start_logs_errno_as_a_spawn_failure
+    skip "ruby path contains spaces" if RbConfig.ruby.include?(" ")
+    client = Rubik::LSP::Client.new("ruby", root_dir: @tmp, server_cmd: RbConfig.ruby.to_s)
+    skip "interpreter did not resolve" unless client.available?
+
+    logged = []
+    Rubik::Log.stub(:error, ->(area, message) { logged << [area, message] }) do
+      Open3.stub(:popen3, ->(*, **) { raise Errno::ENOENT, "simulated spawn failure" }) do
+        assert_equal false, client.start
+      end
+    end
+
+    assert_equal 1, logged.size
+    assert_equal :lsp, logged.first[0]
+    assert_includes logged.first[1], "spawn failed: Errno::ENOENT"
+    assert_includes logged.first[1], "simulated spawn failure"
+    refute client.alive?
+  end
+
+  def test_lsp_client_start_logs_enotdir_as_a_spawn_failure
+    skip "ruby path contains spaces" if RbConfig.ruby.include?(" ")
+    client = Rubik::LSP::Client.new("ruby", root_dir: @tmp, server_cmd: RbConfig.ruby.to_s)
+    skip "interpreter did not resolve" unless client.available?
+
+    logged = []
+    Rubik::Log.stub(:error, ->(area, message) { logged << [area, message] }) do
+      Open3.stub(:popen3, ->(*, **) { raise Errno::ENOTDIR, "simulated not-a-directory" }) do
+        assert_equal false, client.start
+      end
+    end
+
+    assert_includes logged.first[1], "spawn failed: Errno::ENOTDIR"
+  end
+end

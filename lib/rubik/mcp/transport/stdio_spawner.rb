@@ -42,6 +42,9 @@ module Rubik
           raise ConnectionError, "MCP command cannot be empty" if bin.nil? || bin.empty?
 
           verify_and_resolve!(cmd_parts, bin)
+          cmd_parts = Rubik::Platform::Spawn.prepare_argv(cmd_parts)
+          Rubik::Platform::Spawn.validate_binary!(cmd_parts.first, context: "MCP server")
+          Rubik::Platform::Spawn.validate_chdir!(@root_dir, context: "MCP server")
 
           # Match the LSP client's spawn hygiene: the host's bundler/Ruby
           # runtime variables are unset for the child, so an MCP server never
@@ -49,7 +52,7 @@ module Rubik
           # env: entries merge on top and win.
           begin
             stdin, stdout, stderr, wait_thr = Open3.popen3(spawn_env, *cmd_parts, chdir: @root_dir)
-          rescue SystemCallError => e
+          rescue SystemCallError, Rubik::Platform::SpawnError => e
             raise ConnectionError, "Failed to spawn MCP process '#{bin}': #{e.message}"
           end
 

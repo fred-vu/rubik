@@ -12,6 +12,7 @@ require_relative "platform/process"
 require_relative "platform/filesystem"
 require_relative "platform/sanitize"
 require_relative "platform/io_drain"
+require_relative "platform/spawn"
 
 module Rubik
   module Platform
