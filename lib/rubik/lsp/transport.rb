@@ -75,7 +75,8 @@ module Rubik
       # drain. Returns true; all failures raise and are handled by the
       # caller's handshake rescue.
       def spawn(argv)
-        @stdin, @stdout, @stderr, @wait_thr = Open3.popen3(sanitized_spawn_env, *argv, chdir: @root_dir)
+        spawn_argv = Rubik::Platform.spawn_argv(argv)
+        @stdin, @stdout, @stderr, @wait_thr = Open3.popen3(sanitized_spawn_env, *spawn_argv, chdir: @root_dir)
         @server_identity = Rubik::Platform.process_identity(@wait_thr.pid)
         # Binary mode: LSP framing is byte-exact. Text-mode pipes on Windows
         # translate CRLF→LF on read, so Content-Length counts and read(len)

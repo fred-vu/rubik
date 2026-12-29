@@ -54,6 +54,15 @@ module Rubik
         nil
       end
 
+      # which returns forward slashes, but cmd.exe needs backslashes in the
+      # batch file path. Convert only the executable at the spawn boundary.
+      def spawn_argv(argv)
+        executable = argv.first
+        return argv unless windows? && executable.is_a?(String) && executable.match?(/\.(?:cmd|bat)\z/i)
+
+        [executable.tr("/", "\\"), *argv.drop(1)]
+      end
+
       def pathext
         (ENV["PATHEXT"] || ".COM;.EXE;.BAT;.CMD;.VBS;.JS;.WS;.MSC;.PS1").split(";").map(&:downcase)
       end

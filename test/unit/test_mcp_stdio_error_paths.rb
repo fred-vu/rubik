@@ -55,6 +55,26 @@ class TestMcpStdioErrorPaths < Minitest::Test
     assert_includes e.message, "Invalid command syntax"
   end
 
+  def test_spawn_converts_resolved_windows_batch_path
+    guard = Object.new
+    guard.define_singleton_method(:verify_command_safety!) { |*, **| true }
+    spawner = Rubik::MCP::Transport::StdioSpawner.new(
+      command: "server", args: ["src/lib"], env: {}, inherit_env: true, root_dir: @tmp, guard: guard
+    )
+    popen = lambda do |_env, *args, **_opts|
+      assert_equal ["C:\\tools\\server.BAT", "src/lib"], args
+      raise Errno::ENOENT, "stubbed spawn"
+    end
+
+    Rubik::Platform.stub(:windows?, true) do
+      Rubik::Platform.stub(:which, "C:/tools/server.BAT") do
+        Open3.stub(:popen3, popen) do
+          assert_raises(Rubik::MCP::ConnectionError) { spawner.spawn }
+        end
+      end
+    end
+  end
+
   def test_spawn_failure_raises_connection_error
     guard = Rubik::Security::Guard.new
     guard.allowed_commands = ["definitely_not_a_real_binary_xyz"]

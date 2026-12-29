@@ -57,6 +57,26 @@ class TestLSPTransport < Minitest::Test
     "Content-Length: #{body.bytesize}\r\n\r\n#{body}"
   end
 
+  def test_spawn_converts_only_windows_batch_executables
+    [
+      [true, "C:/Program Files/bin/ruby-lsp.cmd", "C:\\Program Files\\bin\\ruby-lsp.cmd"],
+      [true, "C:/bin/ruby-lsp.exe", "C:/bin/ruby-lsp.exe"],
+      [false, "/opt/bin/ruby-lsp.cmd", "/opt/bin/ruby-lsp.cmd"]
+    ].each do |windows, executable, expected|
+      argv = [executable, "--root=src/lib"].freeze
+      popen = lambda do |_env, *args, **_opts|
+        assert_equal [expected, "--root=src/lib"], args
+        raise Errno::ENOENT, "stubbed spawn"
+      end
+
+      Rubik::Platform.stub(:windows?, windows) do
+        Open3.stub(:popen3, popen) do
+          assert_raises(Errno::ENOENT) { @transport.spawn(argv) }
+        end
+      end
+    end
+  end
+
   def test_new_transport_is_inert
     refute @transport.running
     refute @transport.alive?
