@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require_relative "../test_helper"
+require "fiddle"
+require "minitest/mock"
 require "stringio"
 
 # A StringIO that claims to be a real terminal (tty? -> true) and can also
@@ -83,6 +85,32 @@ class TestUICapability < Minitest::Test
 
   def test_color_disabled_for_non_tty
     refute Rubik::UI::Capability.color?(StringIO.new)
+  end
+
+  def test_windows_vt_retries_after_non_tty_console_mode_failure
+    with_windows_console(reads: [0, 0, 1], mode: 0x0004) do |writes|
+      assert_equal false, Rubik::UI::Capability.enable_windows_virtual_terminal_if_needed
+      assert_equal false, Rubik::UI::Capability.enable_windows_virtual_terminal_if_needed
+      assert_equal true, Rubik::UI::Capability.enable_windows_virtual_terminal_if_needed
+      assert_empty writes
+    end
+  end
+
+  def test_windows_vt_retries_failed_enable_and_memoizes_success
+    with_windows_console(reads: [1, 1], mode: 0x0008, results: [0, 1]) do |writes|
+      assert_equal false, Rubik::UI::Capability.enable_windows_virtual_terminal_if_needed
+      assert_equal true, Rubik::UI::Capability.enable_windows_virtual_terminal_if_needed
+      assert_equal true, Rubik::UI::Capability.enable_windows_virtual_terminal_if_needed
+      assert_equal [0x000c, 0x000c], writes
+    end
+  end
+
+  def test_windows_vt_memoizes_already_enabled_mode_without_writing
+    with_windows_console(reads: [1], mode: 0x0004) do |writes|
+      assert_equal true, Rubik::UI::Capability.enable_windows_virtual_terminal_if_needed
+      assert_equal true, Rubik::UI::Capability.enable_windows_virtual_terminal_if_needed
+      assert_empty writes
+    end
   end
 
   def test_color_enabled_for_tty
@@ -188,6 +216,28 @@ class TestUICapability < Minitest::Test
       capture_only = Rubik::REPL::TeeIO.new(StringIO.new, StringIO.new)
       refute Rubik::UI::Capability.color?(capture_only), "TeeIO wrapping only captures must disable color"
       refute Rubik::UI::Capability.spinner?(capture_only), "TeeIO wrapping only captures must disable spinner"
+    end
+  end
+
+  private
+
+  def with_windows_console(reads:, mode:, results: [])
+    writes = []
+    kernel32 = {
+      "GetStdHandle" => ->(_id) { 42 },
+      "GetConsoleMode" => lambda do |_handle, buffer|
+        buffer.replace([mode].pack("L"))
+        reads.shift
+      end,
+      "SetConsoleMode" => lambda do |_handle, value|
+        writes << value
+        results.shift
+      end
+    }
+    Gem.stub(:win_platform?, true) do
+      Fiddle.stub(:dlopen, kernel32) do
+        Fiddle::Function.stub(:new, ->(function, *) { function }) { yield writes }
+      end
     end
   end
 end

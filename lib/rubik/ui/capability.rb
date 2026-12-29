@@ -98,29 +98,25 @@ module Rubik
       # Modern terminals (Windows Terminal, WezTerm, Alacritty) already have
       # it on; this is a best-effort, failure-tolerant probe.
       def enable_windows_virtual_terminal_if_needed
-        return unless Gem.win_platform?
-        return if @vt_enabled
+        return false unless Gem.win_platform?
+        return @vt_enabled if @vt_enabled
 
-        @vt_enabled = begin
-          require "fiddle"
-          kernel32 = Fiddle.dlopen("kernel32.dll")
-          get_std_handle = Fiddle::Function.new(kernel32["GetStdHandle"], [Fiddle::TYPE_LONG], Fiddle::TYPE_LONG)
-          get_console_mode = Fiddle::Function.new(kernel32["GetConsoleMode"],
-                                                  [Fiddle::TYPE_LONG, Fiddle::TYPE_VOIDP], Fiddle::TYPE_INT)
-          set_console_mode = Fiddle::Function.new(kernel32["SetConsoleMode"],
-                                                  [Fiddle::TYPE_LONG, Fiddle::TYPE_LONG], Fiddle::TYPE_INT)
-          handle = get_std_handle.call(-11) # STD_OUTPUT_HANDLE
-          mode_buf = [0].pack("L")
-          ok = get_console_mode.call(handle, mode_buf)
-          if ok != 0
-            mode = mode_buf.unpack1("L")
-            vt_flag = 0x0004 # ENABLE_VIRTUAL_TERMINAL_PROCESSING
-            set_console_mode.call(handle, mode | vt_flag) != 0 if mode.nobits?(vt_flag)
-          end
-          true
-        rescue StandardError
-          false
-        end
+        require "fiddle"
+        kernel32 = Fiddle.dlopen("kernel32.dll")
+        get_std_handle = Fiddle::Function.new(kernel32["GetStdHandle"], [Fiddle::TYPE_LONG], Fiddle::TYPE_LONG)
+        get_console_mode = Fiddle::Function.new(kernel32["GetConsoleMode"],
+                                                [Fiddle::TYPE_LONG, Fiddle::TYPE_VOIDP], Fiddle::TYPE_INT)
+        set_console_mode = Fiddle::Function.new(kernel32["SetConsoleMode"],
+                                                [Fiddle::TYPE_LONG, Fiddle::TYPE_LONG], Fiddle::TYPE_INT)
+        handle = get_std_handle.call(-11) # STD_OUTPUT_HANDLE
+        mode_buf = [0].pack("L")
+        return false if get_console_mode.call(handle, mode_buf).zero?
+
+        mode = mode_buf.unpack1("L")
+        vt_flag = 0x0004 # ENABLE_VIRTUAL_TERMINAL_PROCESSING
+        @vt_enabled = mode.anybits?(vt_flag) || set_console_mode.call(handle, mode | vt_flag) != 0
+      rescue StandardError
+        false
       end
 
       def reset_memoization!
