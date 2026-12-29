@@ -24,19 +24,19 @@ module Rubik
 
         # If full/relative path is provided
         if cmd_str.include?("/") || (windows? && cmd_str.include?("\\"))
-          return File.expand_path(cmd_str).gsub("\\", "/") if File.file?(cmd_str) && executable_file?(cmd_str)
+          return File.expand_path(cmd_str).gsub("\\", "/") if executable_file?(cmd_str)
 
           if windows?
             pathext.each do |ext|
               candidate = "#{cmd_str}#{ext}"
-              return File.expand_path(candidate).gsub("\\", "/") if File.file?(candidate) && executable_file?(candidate)
+              return File.expand_path(candidate).gsub("\\", "/") if executable_file?(candidate)
             end
           end
           return nil
         end
 
         # Search in PATH
-        paths = (ENV["PATH"] || "").split(File::PATH_SEPARATOR)
+        paths = (ENV["PATH"] || "").split(File::PATH_SEPARATOR).reject(&:empty?).uniq
         exts = if windows?
                  ext = File.extname(cmd_str)
                  ext.empty? ? pathext : ([""] + pathext).uniq
@@ -45,11 +45,11 @@ module Rubik
                end
 
         paths.each do |dir|
-          next if dir.empty? || !File.directory?(dir)
+          next unless File.directory?(dir)
 
           exts.each do |ext|
             target = File.join(dir, "#{cmd_str}#{ext}")
-            return File.expand_path(target).gsub("\\", "/") if File.file?(target) && executable_file?(target)
+            return File.expand_path(target).gsub("\\", "/") if executable_file?(target)
           end
         end
         nil
