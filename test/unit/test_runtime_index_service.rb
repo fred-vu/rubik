@@ -87,16 +87,46 @@ class TestRuntimeIndexService < Minitest::Test
 
   def test_sync_roots_skips_already_indexed_files_in_ast_graph
     make_ruby_file("dup.rb")
+    make_ruby_file("retry.rb")
     graph = Rubik::AST::Graph.new
     graph.index_file(File.join(@temp_dir, "dup.rb"))
-    before_count = graph.file_symbols.size
+    graph.index_file(File.join(@temp_dir, "retry.rb"))
+    retry_failed = true
+    original_status = graph.method(:extraction_status)
+    graph.define_singleton_method(:extraction_status) do |path|
+      retry_failed && File.basename(path) == "retry.rb" ? :failed : original_status.call(path)
+    end
+
+    indexed_calls = []
+    original_index_file = graph.method(:index_file)
+    graph.define_singleton_method(:index_file) do |path, *args|
+      indexed_calls << File.basename(path)
+      original_index_file.call(path, *args)
+    end
+
+    save_calls = 0
+    cache_stub = Object.new
+    cache_stub.define_singleton_method(:save) { |*, **| save_calls += 1 }
 
     Rubik::Runtime::IndexService.sync_roots(@ctx, @index,
                                             additional_roots: [],
-                                            ast_graph: graph)
+                                            ast_graph: graph,
+                                            cache_store: cache_stub)
 
-    # No duplicate indexing (file_symbols size should not increase significantly)
-    assert_operator graph.file_symbols.size, :<=, before_count
+    assert_equal ["retry.rb"], indexed_calls
+    assert_equal 1, save_calls
+
+    # Second sync with everything clean must neither re-index nor rewrite cache.
+    retry_failed = false
+    indexed_calls.clear
+    save_calls = 0
+    Rubik::Runtime::IndexService.sync_roots(@ctx, @index,
+                                            additional_roots: [],
+                                            ast_graph: graph,
+                                            cache_store: cache_stub)
+
+    assert_empty indexed_calls
+    assert_equal 0, save_calls
   end
 
   def test_sync_roots_saves_cache_when_cache_store_given
@@ -126,10 +156,11 @@ class TestRuntimeIndexService < Minitest::Test
   def test_sync_roots_save_cache_error_suppressed
     make_ruby_file("err.rb", "def err; end")
     graph = Rubik::AST::Graph.new
-    graph.index_file(File.join(@temp_dir, "err.rb"))
 
+    save_called = false
     failing_cache = Object.new
-    def failing_cache.save(*, **)
+    failing_cache.define_singleton_method(:save) do |*, **|
+      save_called = true
       raise "cache write failure"
     end
 
@@ -138,5 +169,7 @@ class TestRuntimeIndexService < Minitest::Test
                                             additional_roots: [],
                                             ast_graph: graph,
                                             cache_store: failing_cache)
+
+    assert save_called, "failing_cache.save must be attempted so the rescue branch is exercised"
   end
 end

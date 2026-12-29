@@ -73,8 +73,7 @@ module Rubik
 
         Rubik::Runtime::IndexService.sync_roots(
           @runtime_manager, @context_index,
-          additional_roots: @buffer_manager&.additional_roots,
-          ast_graph: @ast_graph, cache_store: @cache_store
+          additional_roots: @buffer_manager&.additional_roots
         )
         warm_ast_graph(async: false)
       end

@@ -2,6 +2,7 @@
 
 require "pathname"
 require_relative "../coeffects"
+require_relative "../platform"
 require_relative "../service_registration"
 
 module Rubik
@@ -32,19 +33,28 @@ module Rubik
           # Retry failed parsers at each new indexing batch (issue #1005).
           Rubik::AST::TreeSitterExtractor.retry_failed_parsers! if defined?(Rubik::AST::TreeSitterExtractor)
 
-          # Re-index all supported files known to the context index.
-          # Rely on File.exist?(full_path) as the sole guard: a file
-          # already in the graph simply re-indexes harmlessly.
+          supported_exts = defined?(Rubik::AST::Extractor) ? Rubik::AST::Extractor.supported_extensions : []
+          indexed_set = ast_graph.indexed_paths.to_h { |path| [Rubik::Platform.normalize_path(File.expand_path(path)), true] }
+          indexed_any = false
+
+          # Skip files already cleanly loaded in ast_graph so root syncs do not
+          # re-parse the whole repo; still retry :failed/:unavailable entries
+          # after retry_failed_parsers!.
           index.files.each_key do |rel_file|
-            full_path = File.expand_path(rel_file, root_d)
             ext = File.extname(rel_file).downcase
-            if defined?(Rubik::AST::Extractor) && Rubik::AST::Extractor.supported_extensions.include?(ext) &&
-               File.exist?(full_path)
-              ast_graph.index_file(full_path)
-            end
+            next unless supported_exts.include?(ext)
+
+            full_path = File.expand_path(rel_file, root_d)
+            next unless File.exist?(full_path)
+
+            norm = Rubik::Platform.normalize_path(full_path)
+            next if indexed_set[norm] && ![:failed, :unavailable].include?(ast_graph.extraction_status(full_path))
+
+            ast_graph.index_file(full_path)
+            indexed_any = true
           end
 
-          if cache_store && File.directory?(root_d)
+          if indexed_any && cache_store && File.directory?(root_d)
             begin
               ast_graph.save_to_cache(cache_store)
             rescue => e
