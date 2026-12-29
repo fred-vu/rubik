@@ -203,13 +203,15 @@ module Rubik
           false
         end
 
-        def probe_lsp(lang, dir = nil, root_dir: nil, custom_cmd: nil)
+        def probe_lsp(lang, dir = nil, root_dir: nil, custom_cmd: nil, exclude: nil)
           effective_root = root_dir || dir || Dir.pwd
           lang_key = lang.to_s.downcase
           candidates = []
           candidates << custom_cmd if custom_cmd && !Rubik::Runtime::ServerCommand.argv(custom_cmd).empty?
           candidates.concat(lsp_candidates(lang_key))
           candidates.uniq!
+          exclude_list = Array(exclude)
+          candidates.reject! { |c| exclude_list.include?(c) } unless exclude_list.empty?
 
           candidates.find { |c| binary_available?(c, root_dir: effective_root) }
         end

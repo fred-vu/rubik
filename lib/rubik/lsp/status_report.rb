@@ -46,7 +46,14 @@ module Rubik
         # advertise a probed fallback as "available" (issue #697).
         config_error = validate_command(cmd)
         avail = server_available?(cmd, active_client, config_error)
-        probed = avail ? cmd : Runtime::Discovery.probe_lsp(lang, root_dir: @root_dir)
+        probed = if config_error
+                   nil
+                 elsif avail
+                   cmd
+                 else
+                   exclude = active_client ? nil : [Rubik::Runtime::ServerCommand.display(cmd)]
+                   Runtime::Discovery.probe_lsp(lang, root_dir: @root_dir, exclude: exclude)
+                 end
 
         {
           server_cmd: Rubik::Runtime::ServerCommand.display(cmd),
@@ -72,7 +79,7 @@ module Rubik
         elsif active_client
           active_client.available?
         else
-          Runtime::Discovery.binary_available?(cmd)
+          Runtime::Discovery.binary_available?(cmd, root_dir: @root_dir)
         end
       end
     end

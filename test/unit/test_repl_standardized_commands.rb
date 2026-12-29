@@ -158,10 +158,33 @@ class TestReplStandardizedCommands < Minitest::Test
     @shell.execute_input("!lsp stop")
     assert_includes @out.string, "Stopped all active LSP servers."
 
-    # 2.8 !lsp restart without running servers
+    # 2.8 !lsp restart without running servers (must use running_languages, not status_summary)
     @out.reopen
-    @shell.execute_input("!lsp restart")
+    @shell.lsp_manager.stub(:status_summary, -> { raise "restart must not trigger status_summary discovery" }) do
+      @shell.execute_input("!lsp restart")
+    end
     assert_includes @out.string, "No LSP servers are currently running."
+
+    # 2.8b !lsp restart with running servers (must still avoid status_summary)
+    @out.reopen
+    stopped = false
+    started_langs = []
+    @shell.lsp_manager.stub(:status_summary, -> { raise "restart must not trigger status_summary discovery" }) do
+      @shell.lsp_manager.stub(:running_languages, ["ruby"]) do
+        @shell.lsp_manager.stub(:stop_all, -> { stopped = true }) do
+          start_stub = lambda do |lang|
+            started_langs << lang
+            { ok: true }
+          end
+          @shell.lsp_manager.stub(:start_client, start_stub) do
+            @shell.execute_input("!lsp restart")
+          end
+        end
+      end
+    end
+    assert stopped
+    assert_equal ["ruby"], started_langs
+    assert_includes @out.string, "Restarted LSP servers: ruby"
 
     # 2.9 Invalid subcommand
     @out.reopen

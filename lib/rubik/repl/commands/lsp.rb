@@ -202,7 +202,7 @@ module Rubik
 
         private_class_method def self.handle_lsp_restart(lang, ctx)
           if lang.nil? || lang.empty?
-            running_langs = ctx.lsp_manager.status_summary[:servers].select { |_, v| v[:running] }.keys
+            running_langs = ctx.lsp_manager.running_languages
             if running_langs.empty?
               ctx.out.puts "No LSP servers are currently running."
             else

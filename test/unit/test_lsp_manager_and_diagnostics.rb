@@ -596,4 +596,35 @@ class TestLSPManagerAndDiagnostics < Minitest::Test
     refute legacy_view.respond_to?(:running_languages)
     assert_includes Rubik::Prompt::ContextBuilder.build_lsp_xml(legacy_view), 'active_servers="ruby"'
   end
+
+  def test_status_report_skips_probe_on_config_error_and_excludes_checked_cmd
+    @config.set("lsp.servers.ruby", '"unclosed')
+    manager = Rubik::LSP::Manager.new(config: @config, root_dir: @temp_dir)
+
+    probed_calls = []
+    probe_stub = lambda do |lang, **kwargs|
+      probed_calls << [lang, kwargs]
+      nil
+    end
+    binary_calls = []
+    binary_stub = lambda do |cmd, **kwargs|
+      binary_calls << [cmd, kwargs]
+      false
+    end
+
+    Rubik::Runtime::Discovery.stub(:binary_available?, binary_stub) do
+      Rubik::Runtime::Discovery.stub(:probe_lsp, probe_stub) do
+        summary = manager.status_summary
+        ruby_info = summary[:servers]["ruby"]
+        refute_nil ruby_info[:config_error]
+        assert_nil ruby_info[:probed_cmd]
+      end
+    end
+
+    refute probed_calls.any? { |lang, _kw| lang == "ruby" }, "config_error must skip probe_lsp"
+    python_probe = probed_calls.find { |lang, _kw| lang == "python" }
+    refute_nil python_probe
+    assert_equal [Rubik::LSP::Client::SERVERS["python"]], python_probe[1][:exclude]
+    assert(binary_calls.all? { |_cmd, kw| kw[:root_dir] == @temp_dir })
+  end
 end
