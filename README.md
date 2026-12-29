@@ -18,8 +18,10 @@ from Ruby with `require "rubik"`.
 
 Rubik is for developers who want an agent in their terminal and control over how
 its changes reach disk. It supports OpenAI-compatible providers, Anthropic, and
-local Ollama. Its security checks and optional OS sandbox are described in
-[Security](SECURITY.md).
+local Ollama. Unclassified commands fail closed by default; only operator-controlled
+valves—interactive approval, an allowlist, an approval envelope, or workspace-trust
+discovery—can admit them, and catastrophic checks remain non-bypassable. Its security
+checks and optional OS sandbox are described in [Security](SECURITY.md).
 
 ## Quickstart
 

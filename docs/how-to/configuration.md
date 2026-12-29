@@ -664,7 +664,9 @@ security:
   #         with no human present denies.
   #   auto   the maestro may approve only what an auto_approve entry
   #         covers; outside the envelope it denies unconditionally.
-  #   allow  only auto_approve-listed capabilities run at all; no prompts.
+  #   allow  no interactive or brokered prompts; outside the auto_approve
+  #         envelope, unknown/dangerous commands deny unconditionally
+  #         (classifier-allowed commands and allowlist entries still run).
   # Every brokered decision is audit-logged with the approver identity
   # (operator / maestro / envelope / policy). Operator-only key; an
   # unrecognised value evaluates to deny.

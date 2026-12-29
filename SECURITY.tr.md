@@ -20,13 +20,37 @@ Bu politika mevcut kontrolleri ve bilinen sınırları açıklar; her güvenlik 
 
 Giriş noktası: `lib/rubik/security/guard.rb` içindeki `Guard#verify_command_safety!`; arkasında `lib/rubik/security/classifier/` altındaki classifier çalışır.
 
-Ajanın [`run_command` aracı](lib/rubik/tools/builtins/exec.rb), foreground ve background komutlarını çalıştırmadan önce bu gate'ten geçirir; background görevleri başlatılırken yeniden kontrol edilir. Gate etkileşimli bir onay adımı değil, politika kontrolüdür: gate'ten geçen komutlar — `readonly`, `local_effects` veya `external_effects` olarak sınıflandırılanlar, yapılandırılmış safe-probe komutları ve operatör allowlist'inin kapsadığı komutlar dahil — ayrıca tek tek insan onayı istenmeden çalışır. Tehlikeli, bilinmeyen veya belirsiz parse edilen komutlar, operatör allowlist girdisi geçerli olmadıkça engellenir; felaket yedek engelleme desenleri aşılamaz. Tampon onay ayarları bu komut davranışını değiştirmez.
+Ajanın [`run_command` aracı](lib/rubik/tools/builtins/exec.rb), foreground ve background
+komutlarını çalıştırmadan önce bu gate'ten geçirir; background görevleri başlatılırken
+yeniden kontrol edilir. Gate, bilinmeyen komutlar için yalnızca operatöre açık bir
+yükseltme içeren bir politika kontrolüdür: gate'ten geçen komutlar — `readonly`,
+`local_effects` veya `external_effects` olarak sınıflandırılanlar,
+yapılandırılmış safe-probe komutları ve operatör allowlist'inin kapsadığı komutlar dahil —
+ayrıca tek tek insan onayı istenmeden çalışır. Tehlikeli, bilinmeyen veya belirsiz parse
+edilen komutlar varsayılan olarak engellenir; operatör allowlist girdisi, operatörün yazdığı
+`security.auto_approve` envelope'ı veya bilinmeyen bir komut için etkileşimli insan onayı
+bunları geçirebilir; felaket yedek engelleme desenleri ise aşılamaz. Tampon onay ayarları
+bu komut davranışını değiştirmez.
 
 1. **AST sınıflandırması.** Komutlar eksiksiz bir sözdizimi ağacına ayrıştırılır (bash ve PowerShell parser'ları) ve tool başına kural dosyalarıyla eşleştirilir — `lib/rubik/security/classifier/commands/` altındaki 191 YAML kural tanımı —; bu dosyalar alt komutları, flag'leri, delegasyonu (`bash -c`, `sudo`, `xargs`), pipeline'ları ve yönlendirmeleri (redirect) kapsar. Kararlar: `readonly` / `local_effects` / `external_effects` (izinli), `dangerous` ve `unknown` (engelli).
 2. **Aşılamaz blocklist.** `lib/rubik/security/guard.rb` içindeki `DANGEROUS_COMMAND_PATTERNS`, her komut üzerinde yedek (fallback) regex olarak çalışır — allowlist'teki ve safe-probe komutlar dahil. `rm -rf /`, `mkfs`, `dd ... of=/dev/`, fork bombaları, `shutdown`/`reboot`, yıkıcı Windows cmdlet'leri ile `format` ve interpreter'a pipe ile verilen RCE kalıbını (`curl|wget ... | sh`) engeller. Allowlist'te olmak bu listeyi aşamaz.
-3. **Fail-closed unknown yönetimi.** Kural veritabanında bulunmayan bir binary `unknown` olarak sınıflandırılır ve engellenir. Engelleme mesajı operatör vanasına işaret eder. Onaylanmış tek `allow_unknown: true` çağrı noktası, dahili sentez ön kontrolüdür (bkz. Sentez Gate'leri).
+3. **Fail-closed unknown yönetimi.** Kural veritabanında bulunmayan bir binary `unknown`
+   olarak sınıflandırılır ve etkileşimsiz oturumlarda engellenir; engelleme mesajı operatör
+   vanalarına işaret eder. Etkileşimli bir insan operatör komutu onaylayabilir (`deny`
+   varsayılan modundaki legacy istem veya `ask` modu); bu onay tek kullanımlıktır ve tüm
+   felaket kontrollerinden sonra Windows cmd/pwsh re-gate'ine taşınır. `auto`/`allow`
+   modunda `security.auto_approve` envelope'ı, tüm modlarda ise
+   `security.command_allowlist` etkileşimsiz operatör vanasıdır; tanınmış tek-komut
+   adaylarının çalışma alanı güven keşfi de geçiş sağlar (`workspace_trust_discovery`).
+   Onaylanmış tek `allow_unknown: true` çağrı noktası, dahili sentez ön kontrolüdür
+   (bkz. Sentez Gate'leri).
 4. **Operatör allowlist'i.** `security.command_allowlist`, token-önekli (token-prefix) girdiler tutar; örn. `node` (geniş) veya `node scripts/lint.js` (dar — tercih edilir). Bir girdi, ancak HER segmenti özyinelemeli olarak kapsıyorsa engellenmiş bir komutu kurtarabilir — pipeline iç segmentleri, wrapper iç segmentleri ve güvenli kardeş segmentler dahil. Tehlikeli builtin'ler olan `source` ve `.` asla kurtarılamaz. Allowlist değerlendirmesinin kendisi de hata durumunda fail closed davranır; felaket seviyesindeki yedek regex sonrasında yine de çalışır.
-5. **Safe probe'lar.** `security.allow_safe_probes: true` (varsayılan) iken, argümanları tamamen `--version`, `-v`, `--help` veya `-h` olan tek komut muaf tutulur — yedek regex yine de çalışır. Bilinmeyen binary'ler probe muafiyeti almaz: onların `--version`'u hâlâ denetlenmemiş bir binary çalıştırır; vana allowlist'tir.
+5. **Safe probe'lar.** `security.allow_safe_probes: true` (varsayılan) iken, argümanları
+   tamamen `--version`, `-v`, `--help` veya `-h` olan tek komut muaf tutulur — yedek regex
+   yine de çalışır. Bilinmeyen binary'ler probe muafiyeti almaz: onların `--version`'u hâlâ
+   denetlenmemiş bir binary çalıştırır; geçiş için 3. maddedeki operatör vanaları
+   (allowlist, etkileşimli onay, `auto`/`allow` modunda `security.auto_approve` veya
+   çalışma alanı güven keşfi) gerekir.
 
 Classifier'ın kendisi çökerse shell gate fail-closed davranır: komut yapılandırılmış bir `classifier_error`
 gerekçesiyle engellenir (denetim kaydı çöküşü ve kararı saklar), felaket yedek regex'i ilk sözü alır ki
