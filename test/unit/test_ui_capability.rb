@@ -190,4 +190,97 @@ class TestUICapability < Minitest::Test
       refute Rubik::UI::Capability.spinner?(capture_only), "TeeIO wrapping only captures must disable spinner"
     end
   end
+
+  def with_fake_windows_kernel32(handlers)
+    require "fiddle"
+    Rubik::UI::Capability.reset_memoization!
+    dlopen_calls = 0
+    fake_lib = {
+      "GetStdHandle" => :get_std_handle,
+      "GetConsoleMode" => :get_console_mode,
+      "SetConsoleMode" => :set_console_mode
+    }
+    fake_dlopen = lambda do |_name|
+      dlopen_calls += 1
+      fake_lib
+    end
+    fake_fn_new = lambda do |sym, _args, _ret|
+      handlers.fetch(sym)
+    end
+    Gem.stub(:win_platform?, true) do
+      Fiddle.stub(:dlopen, fake_dlopen) do
+        Fiddle::Function.stub(:new, fake_fn_new) do
+          yield -> { dlopen_calls }
+        end
+      end
+    end
+  ensure
+    Rubik::UI::Capability.reset_memoization!
+  end
+
+  def test_enable_windows_vt_returns_false_when_get_console_mode_fails
+    handlers = {
+      get_std_handle: ->(_id) { 1 },
+      get_console_mode: ->(_handle, _buf) { 0 },
+      set_console_mode: ->(_handle, _mode) { flunk "SetConsoleMode must not be called when GetConsoleMode fails" }
+    }
+    with_fake_windows_kernel32(handlers) do |dlopen_count|
+      assert_equal false, Rubik::UI::Capability.enable_windows_virtual_terminal_if_needed
+      assert_equal false, Rubik::UI::Capability.enable_windows_virtual_terminal_if_needed
+      assert_equal 2, dlopen_count.call
+    end
+  end
+
+  def test_enable_windows_vt_memoizes_true_when_already_enabled
+    handlers = {
+      get_std_handle: ->(_id) { 1 },
+      get_console_mode: lambda do |_handle, buf|
+        buf.replace([0x0004].pack("L"))
+        1
+      end,
+      set_console_mode: ->(_handle, _mode) { flunk "SetConsoleMode must not be called when VT flag is already set" }
+    }
+    with_fake_windows_kernel32(handlers) do |dlopen_count|
+      assert_equal true, Rubik::UI::Capability.enable_windows_virtual_terminal_if_needed
+      assert_equal true, Rubik::UI::Capability.enable_windows_virtual_terminal_if_needed
+      assert_equal 1, dlopen_count.call
+    end
+  end
+
+  def test_enable_windows_vt_enables_flag_and_memoizes_true
+    set_calls = []
+    handlers = {
+      get_std_handle: ->(_id) { 42 },
+      get_console_mode: lambda do |_handle, buf|
+        buf.replace([0x0001].pack("L"))
+        1
+      end,
+      set_console_mode: lambda do |handle, mode|
+        set_calls << [handle, mode]
+        1
+      end
+    }
+    with_fake_windows_kernel32(handlers) do |dlopen_count|
+      assert_equal true, Rubik::UI::Capability.enable_windows_virtual_terminal_if_needed
+      assert_equal true, Rubik::UI::Capability.enable_windows_virtual_terminal_if_needed
+      assert_equal [[42, 0x0005]], set_calls
+      assert_equal 1, dlopen_count.call
+    end
+  end
+
+  def test_enable_windows_vt_returns_false_when_set_console_mode_fails
+    handlers = {
+      get_std_handle: ->(_id) { 1 },
+      get_console_mode: lambda do |_handle, buf|
+        buf.replace([0x0001].pack("L"))
+        1
+      end,
+      set_console_mode: ->(_handle, _mode) { 0 }
+    }
+    with_fake_windows_kernel32(handlers) do |dlopen_count|
+      assert_equal false, Rubik::UI::Capability.enable_windows_virtual_terminal_if_needed
+      assert_equal false, Rubik::UI::Capability.enable_windows_virtual_terminal_if_needed
+      assert_equal 2, dlopen_count.call
+    end
+  end
 end

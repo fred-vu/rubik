@@ -99,7 +99,7 @@ module Rubik
       # it on; this is a best-effort, failure-tolerant probe.
       def enable_windows_virtual_terminal_if_needed
         return unless Gem.win_platform?
-        return if @vt_enabled
+        return @vt_enabled if @vt_enabled
 
         @vt_enabled = begin
           require "fiddle"
@@ -112,12 +112,13 @@ module Rubik
           handle = get_std_handle.call(-11) # STD_OUTPUT_HANDLE
           mode_buf = [0].pack("L")
           ok = get_console_mode.call(handle, mode_buf)
-          if ok != 0
+          if ok.zero?
+            false
+          else
             mode = mode_buf.unpack1("L")
             vt_flag = 0x0004 # ENABLE_VIRTUAL_TERMINAL_PROCESSING
-            set_console_mode.call(handle, mode | vt_flag) != 0 if mode.nobits?(vt_flag)
+            mode.nobits?(vt_flag) ? set_console_mode.call(handle, mode | vt_flag) != 0 : true
           end
-          true
         rescue StandardError
           false
         end
