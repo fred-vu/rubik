@@ -281,4 +281,82 @@ class TestGuardClassifierFailClosed < Minitest::Test
       assert_equal :classifier_error, error.kind
     end
   end
+
+  # ── unavailable tree-sitter parser → descriptive fail-closed error ─────
+
+  def test_bash_parser_unavailable_raises_descriptive_rubik_error
+    with_thread_parser_cleared(:rubik_ts_bash_parser) do
+      Rubik::AST::TreeSitterExtractor.stub(:parser_for, ->(_lang) {}) do
+        error = assert_raises(Rubik::Error) do
+          Rubik::Security::Classifier::Parsers::Bash.parse("ls -la")
+        end
+        assert_equal "tree-sitter parser unavailable for bash", error.message
+      end
+    end
+  end
+
+  def test_powershell_parser_unavailable_raises_descriptive_rubik_error
+    with_thread_parser_cleared(:rubik_ts_pwsh_parser) do
+      Rubik::AST::TreeSitterExtractor.stub(:parser_for, ->(_lang) {}) do
+        error = assert_raises(Rubik::Error) do
+          Rubik::Security::Classifier::Parsers::PowerShell.parse("Get-ChildItem")
+        end
+        assert_equal "tree-sitter parser unavailable for powershell", error.message
+      end
+    end
+  end
+
+  def test_unavailable_bash_parser_fails_closed_with_descriptive_log
+    warns = []
+    with_thread_parser_cleared(:rubik_ts_bash_parser) do
+      Rubik::AST::TreeSitterExtractor.stub(:parser_for, ->(_lang) {}) do
+        Rubik::Log.stub(:warn, ->(_sub, msg) { warns << msg }) do
+          error = assert_raises(Rubik::Security::BlockedWriteError) do
+            @guard.verify_command_safety!("ls -la", shell: "bash")
+          end
+          assert_equal :classifier_error, error.kind
+        end
+      end
+    end
+
+    warn_line = warns.find { |w| w.include?("AST classification error, failing closed:") }
+    refute_nil warn_line
+    assert_includes warn_line, "Rubik::Error: tree-sitter parser unavailable for bash"
+
+    crash = audit_entries.find { |e| e["action"] == "classifier_error" }
+    refute_nil crash
+    assert_includes crash["details"]["reason"], "Rubik::Error: tree-sitter parser unavailable for bash"
+  end
+
+  def test_unavailable_powershell_parser_fails_closed_with_descriptive_log
+    warns = []
+    with_thread_parser_cleared(:rubik_ts_pwsh_parser) do
+      Rubik::AST::TreeSitterExtractor.stub(:parser_for, ->(_lang) {}) do
+        Rubik::Log.stub(:warn, ->(_sub, msg) { warns << msg }) do
+          error = assert_raises(Rubik::Security::BlockedWriteError) do
+            @guard.verify_command_safety!("Get-ChildItem", shell: "pwsh")
+          end
+          assert_equal :classifier_error, error.kind
+        end
+      end
+    end
+
+    warn_line = warns.find { |w| w.include?("AST classification error, failing closed:") }
+    refute_nil warn_line
+    assert_includes warn_line, "Rubik::Error: tree-sitter parser unavailable for powershell"
+
+    crash = audit_entries.find { |e| e["action"] == "classifier_error" }
+    refute_nil crash
+    assert_includes crash["details"]["reason"], "Rubik::Error: tree-sitter parser unavailable for powershell"
+  end
+
+  private
+
+  def with_thread_parser_cleared(key)
+    previous = Thread.current[key]
+    Thread.current[key] = nil
+    yield
+  ensure
+    Thread.current[key] = previous
+  end
 end

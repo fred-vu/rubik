@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative "../../../errors"
 require_relative "../../../ast/treesitter_extractor"
 require_relative "../models"
 require_relative "bash_extractors"
@@ -25,7 +26,10 @@ module Rubik
           end
 
           def parse(expression)
-            tree = self.class.parser.parse(expression)
+            parser = self.class.parser
+            raise Rubik::Error, "tree-sitter parser unavailable for bash" if parser.nil?
+
+            tree = parser.parse(expression)
             warnings = []
             warnings << "tree-sitter reported a syntax error in expression: #{expression.inspect}" if tree.root_node.has_error
 
