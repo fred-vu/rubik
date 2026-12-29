@@ -60,8 +60,10 @@ module Rubik
         end
 
         # Grammar-pack resolver with negative memoization per batch.
-        def parser_for(lang_name)
-          generation, failed = @generation_mutex.synchronize { [@parser_generation, @failed_parsers.key?(lang_name)] }
+        # Pass cache_failure: false for security classifier parsers so a
+        # transient error does not permanently lock lookups to nil (#1314).
+        def parser_for(lang_name, cache_failure: true)
+          generation, failed = @generation_mutex.synchronize { [@parser_generation, cache_failure && @failed_parsers.key?(lang_name)] }
           return nil if failed
 
           if Thread.current[:rubik_ts_parser_generation] != generation
@@ -71,7 +73,7 @@ module Rubik
           Thread.current[:rubik_ts_parsers][lang_name] ||= begin
             GrammarPack.parser(lang_name)
           rescue StandardError => e
-            @generation_mutex.synchronize { @failed_parsers[lang_name] = true }
+            @generation_mutex.synchronize { @failed_parsers[lang_name] = true } if cache_failure
             Rubik::Log.warn(:ast, "tree-sitter parser unavailable for #{lang_name}: #{e.class}: #{e.message}")
             nil
           end

@@ -18,7 +18,7 @@ module Rubik
           # is made once in TreeSitterExtractor.parser_for (issue #871); the
           # parser instance stays memoized in this thread-local.
           def self.parser
-            Thread.current[:rubik_ts_bash_parser] ||= Rubik::AST::TreeSitterExtractor.parser_for("bash")
+            Thread.current[:rubik_ts_bash_parser] ||= Rubik::AST::TreeSitterExtractor.parser_for("bash", cache_failure: false)
           end
 
           def self.parse(expression)
