@@ -59,9 +59,7 @@ module Rubik
           LANGUAGE_MAP.keys
         end
 
-        # Grammar-pack resolver with negative memoization per batch.
-        # Pass cache_failure: false for security classifier parsers so a
-        # transient error does not permanently lock lookups to nil (#1314).
+        # Pass cache_failure: false for security classifiers so transient errors retry (#1314).
         def parser_for(lang_name, cache_failure: true)
           generation, failed = @generation_mutex.synchronize { [@parser_generation, cache_failure && @failed_parsers.key?(lang_name)] }
           return nil if failed
