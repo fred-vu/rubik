@@ -18,17 +18,17 @@ module Rubik
       TICK_SECONDS = 0.12
       ELAPSED_STEP = 1.0
 
+      Run = Struct.new(:thread, :final)
+      private_constant :Run
+
       def initialize(io, theme, config: nil)
         @io = io
         @theme = theme
         @config = config
-        @thread = nil
+        @run = nil
         @mutex = Mutex.new
         @cv = ConditionVariable.new
-        @stopped = false
-        @spinner = nil
-        @started_at = nil
-        @last_elapsed_shown = -1
+        @output_mutex = Mutex.new
       end
 
       def enabled?
@@ -36,7 +36,7 @@ module Rubik
       end
 
       def spinning?
-        @mutex.synchronize { !@stopped && @thread&.alive? == true }
+        @mutex.synchronize { @run&.thread&.alive? == true }
       end
 
       # Starts spinning with the next verb from the theme's rotation.
@@ -56,73 +56,31 @@ module Rubik
         end
 
         @mutex.synchronize do
-          return if !@stopped && @thread&.alive?
+          return if @run&.thread&.alive?
 
-          @stopped = false
-          @started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-          @last_elapsed_shown = -1
-          # The message template carries :spinner and :msg tokens so #update
-          # actually substitutes the verb/step/elapsed text; `clear: true`
-          # makes tty-spinner erase its own line on stop (no stray frame).
-          @spinner = TTY::Spinner.new(":spinner :msg", output: @io, format: :spin,
-                                                       hide_cursor: true, clear: true)
-          @spinner.update(msg: fitted_message("#{@theme.paint(verb, :accent)}#{step_part}"))
-          @spinner.spin
-
-          @thread = Thread.new do
-            loop do
-              done = @mutex.synchronize do
-                @cv.wait(@mutex, TICK_SECONDS) unless @stopped
-                next true if @stopped || !@thread.equal?(Thread.current) || @spinner.nil? || @spinner.done?
-
-                elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - @started_at
-                if elapsed - @last_elapsed_shown >= ELAPSED_STEP
-                  @last_elapsed_shown = elapsed
-                  @spinner.update(msg: fitted_message(current_message(verb, step_part, elapsed)))
-                end
-                @spinner.spin
-                false
-              rescue StandardError => e
-                # A dead tick thread must not take the REPL down, but the
-                # failure is never silent (AGENTS.md §5): report, then exit.
-                Rubik::Log.warn(:ui, "spinner tick failed: #{e.class}: #{e.message}")
-                @stopped = true if @thread.equal?(Thread.current)
-                true
-              end
-              break if done
-            end
+          run = Run.new
+          run.thread = Thread.new do
+            # A restart after a timed-out join must wait for the previous
+            # worker to restore the cursor before drawing.
+            @output_mutex.synchronize { render(run, verb, step_part) }
           end
+          @run = run
         end
       end
 
-      # Stops the spinner and clears its line so the caller can print freely.
+      # Signal the worker and wait briefly for cleanup, even on a slow TTY.
       # `final:` optionally leaves a completion note on the cleared line.
       def stop(final: nil)
         thread = @mutex.synchronize do
-          @stopped = true
+          return unless @run
+
+          @run.final = final
+          current = @run.thread
+          @run = nil
           @cv.broadcast
-          current = @thread
-          @thread = nil
           current
         end
-        thread&.join(0.5) if thread && thread != Thread.current
-
-        @mutex.synchronize do
-          if @spinner
-            begin
-              @spinner.stop
-              @io.print(final) unless final.nil?
-              @io.flush if @io.respond_to?(:flush)
-            rescue StandardError => e
-              # Cleanup must never mask the caller's in-flight exception
-              # (AGENTS.md §5): report the IO failure and still nil @spinner
-              # so repeated stops stay idempotent.
-              Rubik::Log.warn(:ui, "spinner cleanup failed: #{e.class}: #{e.message}")
-            ensure
-              @spinner = nil
-            end
-          end
-        end
+        thread.join(0.5) unless thread == Thread.current
       end
       alias kill stop
       alias dispose stop
@@ -152,6 +110,59 @@ module Rubik
       def next_verb
         @verb_index = ((@verb_index || -1) + 1) % @theme.spinner_verbs.size
         @theme.spinner_verbs[@verb_index]
+      end
+
+      private
+
+      def render(run, verb, step_part)
+        return unless @mutex.synchronize { @run.equal?(run) }
+
+        message = fitted_message("#{@theme.paint(verb, :accent)}#{step_part}")
+        if @theme.color?
+          spinner = TTY::Spinner.new(":spinner :msg", output: @io, format: :spin,
+                                                     hide_cursor: true, clear: true)
+          spinner.update(msg: message)
+          animate(run, spinner, verb, step_part)
+        else
+          # Even with hide_cursor off, tty-spinner moves and clears the line.
+          @io.print("#{Capability.strip_ansi(message)}\n")
+          @io.flush if @io.respond_to?(:flush)
+          @mutex.synchronize { @cv.wait(@mutex) while @run.equal?(run) }
+        end
+      rescue StandardError => e
+        Rubik::Log.warn(:ui, "spinner tick failed: #{e.class}: #{e.message}")
+      ensure
+        finish(run, spinner)
+      end
+
+      def animate(run, spinner, verb, step_part)
+        started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        last_elapsed_shown = -1
+        loop do
+          spinner.spin
+          active = @mutex.synchronize do
+            @cv.wait(@mutex, TICK_SECONDS) if @run.equal?(run)
+            @run.equal?(run)
+          end
+          break unless active && !spinner.done?
+
+          elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at
+          if elapsed - last_elapsed_shown >= ELAPSED_STEP
+            last_elapsed_shown = elapsed
+            spinner.update(msg: fitted_message(current_message(verb, step_part, elapsed)))
+          end
+        end
+      end
+
+      def finish(run, spinner)
+        spinner&.stop
+        final = @mutex.synchronize { run.final }
+        @io.print(final) unless final.nil?
+        @io.flush if @io.respond_to?(:flush)
+      rescue StandardError => e
+        Rubik::Log.warn(:ui, "spinner cleanup failed: #{e.class}: #{e.message}")
+      ensure
+        @mutex.synchronize { @run = nil if @run.equal?(run) }
       end
     end
   end

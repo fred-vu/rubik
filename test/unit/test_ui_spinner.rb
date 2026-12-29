@@ -43,6 +43,53 @@ class TestUISpinner < Minitest::Test
     refute spinner.spinning?
   end
 
+  def test_stop_can_cancel_a_blocked_first_frame
+    ENV["REDUCE_MOTION"] = "0"
+    writing = Queue.new
+    release = Queue.new
+    io = FakeTTYIO.new
+    first_write = true
+    io.define_singleton_method(:print) do |*args|
+      if first_write
+        first_write = false
+        writing << true
+        release.pop(timeout: 3)
+      end
+      super(*args)
+    end
+    spinner = Rubik::UI::Spinner.new(io, theme)
+    starter = Thread.new { spinner.start }
+    assert writing.pop(timeout: 1), "first frame should reach the terminal"
+    assert starter.join(1), "start should return while the first write is blocked"
+
+    worker = spinner.instance_variable_get(:@run).thread
+    stopper = Thread.new { spinner.stop(final: "done\n") }
+    assert stopper.join(1), "stop should respect its join timeout"
+    refute spinner.spinning?
+    release << true
+    assert worker.join(1), "the cancelled worker should finish cleanup"
+    assert_includes io.string, "done\n"
+  ensure
+    release << true
+    starter&.join
+    stopper&.join
+    spinner&.stop
+  end
+
+  def test_color_disabled_prints_one_plain_line_without_cursor_controls
+    ENV["REDUCE_MOTION"] = "0"
+    io = FakeTTYIO.new
+    spinner = Rubik::UI::Spinner.new(io, Rubik::UI::Theme.new(enabled: false))
+    spinner.start(step: 1, max_steps: 5)
+    assert wait_until(1.0, step: 0.02) { !io.string.empty? }
+    spinner.stop
+
+    assert_equal "Thinking [1/5]\n", io.string
+    refute_includes io.string, "\e["
+  ensure
+    spinner&.stop
+  end
+
   def test_stop_is_idempotent
     spinner = Rubik::UI::Spinner.new(FakeTTYIO.new, theme)
     spinner.stop
@@ -101,9 +148,11 @@ class TestUISpinner < Minitest::Test
     broken_later = Class.new do
       def initialize
         @broken = false
+        @printed = false
       end
 
       attr_accessor :broken
+      attr_reader :printed
 
       def tty?
         true
@@ -112,6 +161,7 @@ class TestUISpinner < Minitest::Test
       def print(*)
         raise IOError, "simulated stream failure" if @broken
 
+        @printed = true
         nil
       end
 
@@ -128,6 +178,7 @@ class TestUISpinner < Minitest::Test
       spinner.start(step: 1, max_steps: 5)
       assert spinner.spinning?
 
+      assert wait_until(1.0, step: 0.02) { io.printed }
       io.broken = true # next tick's spin raises inside the tick thread
       assert wait_until(2.0, step: 0.02) { !spinner.spinning? }, "tick thread must exit after its failure"
 
@@ -214,7 +265,7 @@ class TestUISpinner < Minitest::Test
 
     spinner.start(step: 1, max_steps: 5)
     assert spinner.spinning?
-    thread = spinner.instance_variable_get(:@thread)
+    thread = spinner.instance_variable_get(:@run).thread
     kill_called = false
     thread.define_singleton_method(:kill) { kill_called = true }
 
@@ -231,16 +282,16 @@ class TestUISpinner < Minitest::Test
     spinner = Rubik::UI::Spinner.new(io, Rubik::UI::Theme.new(enabled: false))
 
     spinner.start(step: 1, max_steps: 5)
-    old_thread = spinner.instance_variable_get(:@thread)
+    old_thread = spinner.instance_variable_get(:@run).thread
 
     # Simulate stop timing out before old_thread drains, followed by a fresh start.
     old_thread.define_singleton_method(:join) { |_timeout = nil| nil }
     spinner.stop
     spinner.start(step: 2, max_steps: 5)
-    new_thread = spinner.instance_variable_get(:@thread)
+    new_thread = spinner.instance_variable_get(:@run).thread
 
     refute_same old_thread, new_thread
-    # Wake old_thread via real Thread#join; it must see it is no longer @thread and exit.
+    # Wake old_thread via real Thread#join; it must see it is no longer the active worker and exit.
     Thread.instance_method(:join).bind_call(old_thread, 1)
     refute old_thread.alive?, "stale tick thread must exit rather than ticking the restarted spinner"
     assert spinner.spinning?
