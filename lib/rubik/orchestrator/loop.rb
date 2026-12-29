@@ -141,13 +141,16 @@ module Rubik
           # Prompt view built once at the composition boundary: the
           # orchestrator resolves coeffects (skills index, type registry)
           # and the prompt layer only renders (candidate 2, Phase 2).
+          env_snapshot = capture_prompt_env_snapshot
           system_prompt = render_system_prompt(mode: mode, plan_only: plan_only,
-                                               extra_context: initial_context)
+                                               extra_context: initial_context,
+                                               env_snapshot: env_snapshot)
 
           formatted_task = Rubik::Prompt::ContextBuilder.format_user_task(task_prompt)
 
           @history << { role: "system", content: system_prompt }
-          @last_prompt_fingerprint = prompt_state_fingerprint(plan_only: plan_only)
+          @last_prompt_fingerprint = prompt_state_fingerprint(plan_only: plan_only,
+                                                              env_snapshot: env_snapshot)
 
           # Inject prior dialogue turns if provided (sanitized against unauthorized system injection and unescaped pin tags)
           Array(conversation_history).each do |turn|
@@ -224,10 +227,13 @@ module Rubik
         restore_resume_counters!(counters)
         resume_window.open_context!
         begin
-          system_prompt = render_system_prompt(mode: :goal, plan_only: false, extra_context: nil)
+          env_snapshot = capture_prompt_env_snapshot
+          system_prompt = render_system_prompt(mode: :goal, plan_only: false, extra_context: nil,
+                                               env_snapshot: env_snapshot)
           resume_window.build_cross_process_prefix!(goal_text: goal_text, ledger: ledger,
                                                     system_prompt: system_prompt)
-          @last_prompt_fingerprint = prompt_state_fingerprint(plan_only: false)
+          @last_prompt_fingerprint = prompt_state_fingerprint(plan_only: false,
+                                                              env_snapshot: env_snapshot)
           resume_window.stamp_resume_marker!(reason: reason, suspended_at: suspended_at, attempt: attempt)
           execute_steps(opts: resume_request_opts(plan_only: @plan_only), plan_only: @plan_only)
         ensure

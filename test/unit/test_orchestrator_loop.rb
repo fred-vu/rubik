@@ -717,4 +717,50 @@ class TestOrchestratorLoop < Minitest::Test
     assert_equal 2, fingerprint_calls, "step 2 must still run the prompt refresh fingerprint check"
     assert_equal 1, render_calls, "unchanged state on step 2 must not re-render the system prompt"
   end
+
+  def test_run_reuses_warmup_status_and_all_diagnostics_snapshot_before_thinking
+    warmup_calls = 0
+    diag_calls = 0
+    thinking_step_snapshot = nil
+
+    fake_graph = Object.new
+    fake_graph.define_singleton_method(:symbol_count) { 12 }
+    fake_graph.define_singleton_method(:warmup_status) do
+      warmup_calls += 1
+      { state: :ready, indexed: 4, total: 4 }
+    end
+
+    fake_lsp = Object.new
+    fake_lsp.define_singleton_method(:enabled?) { true }
+    fake_lsp.define_singleton_method(:root_dir) { @root_dir }
+    fake_lsp.define_singleton_method(:status_summary) { { servers: { "ruby" => { running: true } } } }
+    fake_lsp.define_singleton_method(:all_diagnostics) do
+      diag_calls += 1
+      { "note.txt" => [{ "range" => { "start" => { "line" => 0 } }, "severity" => 1, "message" => "sample err" }] }
+    end
+    fake_lsp.instance_variable_set(:@root_dir, @root_dir)
+
+    ctx = Rubik::Runtime::Context.new
+    ctx.provide(Rubik::Coeffects::AST_GRAPH, fake_graph)
+    runtime_manager = Struct.new(:context).new(ctx)
+    mock_shell = Struct.new(:buffer_manager, :snapshot_store, :context_index, :lsp_manager, :config, :runtime_manager, :commands).new(
+      @buffer_manager, nil, nil, fake_lsp, {}, runtime_manager, nil
+    )
+
+    @on_step = lambda do |event|
+      next unless event[:type] == :thinking && event[:step] == 1
+
+      thinking_step_snapshot = { warmup_calls: warmup_calls, diag_calls: diag_calls }
+    end
+
+    @provider.responses = ['{"tool": "finish", "args": { "message": "done" }}']
+    loop_inst = create_loop(shell: mock_shell, max_steps: 2)
+    res = loop_inst.run("snapshot reuse test")
+
+    assert res[:ok]
+    assert_equal({ warmup_calls: 1, diag_calls: 1 }, thinking_step_snapshot,
+                 "Loop#run must query warmup_status and all_diagnostics once before :thinking")
+    assert_includes loop_inst.history.first[:content], 'state="ready"'
+    assert_includes loop_inst.history.first[:content], "sample err"
+  end
 end
