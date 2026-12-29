@@ -35,7 +35,9 @@ module Rubik
       # with an autonomous agent-0 turn. Excludes :context_compacted
       # (self-healed, guidance says no action needed) and
       # :auto_apply_failed (informational; the subagent's own next step
-      # reports it).
+      # reports it). Informational lifecycle events (SUBAGENT_STARTED,
+      # SUBAGENT_STATE_CHANGED) are also excluded from Notices::EVENTS and
+      # WAKE_KINDS so they never pollute history or wake maestro turns.
       WAKE_KINDS = [:completed, :budget_exhausted, :error_paused, :message, :question, :task].freeze
 
       # Single home of the "safe notice print" fallback pattern that used to

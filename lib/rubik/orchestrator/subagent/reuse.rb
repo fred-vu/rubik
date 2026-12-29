@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative "lifecycle_events"
 require_relative "reaper"
 require_relative "redeploy_transaction"
 
@@ -144,6 +145,7 @@ module Rubik
             inst unless lost_race
           end
           # SS bırakma kancası lost race'te atlanır: orijinal erken-return semantiği.
+          LifecycleEvents.started(redeployed, @event_bus) unless lost_race
           release_ready_after_redeploy! unless lost_race
           lost_race ? false : redeployed
         end

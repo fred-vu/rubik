@@ -8,6 +8,8 @@ module Rubik
   # dependency-free leaf like Coeffects/Uris: any layer can bind to the
   # shared names without dragging another layer's logic in.
   module Events
+    SUBAGENT_STARTED = :subagent_started
+    SUBAGENT_STATE_CHANGED = :subagent_state_changed
     SUBAGENT_COMPLETED = :subagent_completed
     SUBAGENT_ERROR_PAUSED = :subagent_error_paused
     SUBAGENT_MESSAGE_TO_PARENT = :subagent_message_to_parent

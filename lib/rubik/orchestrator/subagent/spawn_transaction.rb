@@ -3,6 +3,7 @@
 require_relative "../../errors"
 require_relative "../../config_reader"
 require_relative "../../workspace_mode"
+require_relative "lifecycle_events"
 
 module Rubik
   module Orchestrator
@@ -60,6 +61,7 @@ module Rubik
             reserved_id: reserved_id, owner: owner
           )
           release_spawn_gate!(staged)
+          LifecycleEvents.started(staged[:inst], @event_bus)
           notify_spawn_dependents!
           staged[:inst]
         end

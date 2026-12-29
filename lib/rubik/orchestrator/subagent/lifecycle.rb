@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "../../errors"
+require_relative "lifecycle_events"
 
 module Rubik
   module Orchestrator
@@ -103,25 +104,23 @@ module Rubik
           @monitor.synchronize { !settled? && !disposed? }
         end
 
-        # Guarded low-level seam (mirrors Unit#transition_to!): business
-        # callers use the named drivers (resume!, grant_budget!, kill...);
-        # tests use this for legal-but-rare windows (e.g. the :canceling
-        # kill race, which is not externally holdable). Idempotent on same
-        # state; raises StateError on an undeclared edge. Does NOT sync the
-        # unit or emit — call sites own that timing (the kernel reconciles
-        # lazily through its own sync_state! polls).
+        # Guarded low-level seam (mirrors Unit#transition_to!). Idempotent on
+        # same state; raises StateError on undeclared edges. Posts
+        # SUBAGENT_STATE_CHANGED non-blockingly; callers own sync_state!.
         def transition!(to)
+          prev = target = nil
           @monitor.synchronize do
             target = to.to_sym
             return @state if @state == target
 
             raise StateError, "illegal subagent transition #{@id}: #{@state} -> #{target}" unless TRANSITIONS.fetch(@state, []).include?(target)
 
+            prev = @state
             @state = target
-            # Parked-since (issue #800): the error park records when; others retire the stamp.
             @parked_at = @state == :paused_error ? Process.clock_gettime(Process::CLOCK_MONOTONIC) : nil
-            @state
           end
+          LifecycleEvents.state_changed(self, @event_bus, from_state: prev, to_state: target)
+          target
         end
       end
     end
