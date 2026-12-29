@@ -54,7 +54,11 @@ module Rubik
         return binary unless binary.include?("/") || binary.include?("\\")
         return binary if File.file?(binary)
 
-        message = "#{context} executable no longer exists: #{binary}"
+        message = if File.directory?(binary)
+                    "#{context} executable path is a directory: #{binary}"
+                  else
+                    "#{context} executable no longer exists: #{binary}"
+                  end
         Rubik::Log.error(:platform, message)
         raise SpawnError, message
       end

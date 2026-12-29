@@ -40,7 +40,7 @@ module Rubik
       def start
         @stopped = false
         @thread = Thread.new do
-          while (line = @io.gets)
+          while (line = @io.gets("\n", 4096))
             remember(line)
             @on_line&.call(line)
           end

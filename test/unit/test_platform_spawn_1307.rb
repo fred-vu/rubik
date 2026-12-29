@@ -76,6 +76,15 @@ class TestPlatformSpawn1307 < Minitest::Test
     end
   end
 
+  def test_validate_binary_reports_directory_path_separately
+    Rubik::Log.stub(:error, NOOP) do
+      error = assert_raises(Rubik::Platform::SpawnError) do
+        Rubik::Platform::Spawn.validate_binary!(@tmp, context: "LSP server")
+      end
+      assert_includes error.message, "executable path is a directory"
+    end
+  end
+
   def test_validate_binary_leaves_bare_path_lookup_names_alone
     assert_equal "ruby", Rubik::Platform::Spawn.validate_binary!("ruby", context: "x")
     assert_nil Rubik::Platform::Spawn.validate_binary!(nil, context: "x")
@@ -124,6 +133,46 @@ class TestPlatformSpawn1307 < Minitest::Test
     assert tail.size <= Rubik::Platform::IoDrain::TAIL_LIMIT, "tail must stay bounded"
     assert_includes tail.last, "line-400"
     rd.close unless rd.closed?
+  end
+
+  def test_io_drain_handles_lines_longer_than_read_limit
+    rd, wr = IO.pipe
+    drain = Rubik::Platform::IoDrain.start(rd)
+    long_line = "#{'x' * 5000}END_MARKER\n"
+    wr.write(long_line)
+    wr.close
+
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2
+    sleep 0.02 until drain.tail.any? { |l| l.include?("END_MARKER") } ||
+                     Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+    drain.stop
+
+    tail = drain.tail
+    refute_empty tail
+    assert tail.all? { |l| l.bytesize <= 4096 }, "each drained chunk must respect the 4096-byte read limit"
+    assert_includes tail.last, "END_MARKER"
+    rd.close unless rd.closed?
+  end
+
+  # --- (f) MCP StdioSpawner wraps SpawnError into ConnectionError -----------
+
+  def test_mcp_stdio_spawner_wraps_spawn_error_into_connection_error
+    missing_dir = File.join(@tmp, "no-such-mcp-dir")
+    guard = Object.new
+    guard.define_singleton_method(:verify_command_safety!) { |*, **| true }
+    spawner = Rubik::MCP::Transport::StdioSpawner.new(
+      command: RbConfig.ruby,
+      args: ["--version"],
+      env: {},
+      inherit_env: true,
+      root_dir: missing_dir,
+      guard: guard
+    )
+
+    Rubik::Log.stub(:error, NOOP) do
+      error = assert_raises(Rubik::MCP::ConnectionError) { spawner.spawn }
+      assert_includes error.message, "working directory does not exist"
+    end
   end
 
   # --- (a)/(e) LSP Transport spawn boundary ---------------------------------
