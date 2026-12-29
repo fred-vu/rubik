@@ -38,6 +38,8 @@ Information-oriented technical descriptions, syntax catalogs, and specifications
 Understanding-oriented discussions clarifying architecture, contracts, and design rationale.
 
 - [Architecture](explanation/architecture.md) — runtime domains and design.
+- [PowerShell classifier parity](explanation/powershell-classifier-parity.md) —
+  audit of `Parsers::PowerShell` and `PwshRules` gaps gating Windows `pwsh` default routing.
 - [Runtime repair](explanation/runtime-repair.md) — service verification,
   promotion, rollback, and persistence contracts.
 - [Self-evolution](explanation/self-evolution.md) — synthesized tools and runtime
