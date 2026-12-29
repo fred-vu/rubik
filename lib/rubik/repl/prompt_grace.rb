@@ -2,6 +2,7 @@
 
 require "io/console"
 require "io/wait"
+require_relative "../platform"
 require_relative "../runtime/context"
 require_relative "console_io_errors"
 
@@ -12,6 +13,7 @@ module Rubik
     # effects and is pruned from its parent on every exit.
     class PromptGrace
       ESCAPE_TIMEOUT = 0.03
+      WINDOWS_POLL_SLICE = 0.02
       STATUS = "Sending… Esc: return to editing"
 
       def initialize(input:, output:, context: nil, clock: nil, reader: nil)
@@ -82,9 +84,50 @@ module Rubik
       private
 
       def read_byte(timeout)
+        return read_byte_windows_console(timeout) if windows_console?
         return nil unless @input.wait_readable(timeout)
 
         @input.read_nonblock(1)
+      rescue IO::WaitReadable
+        nil
+      rescue EOFError
+        :eof
+      end
+
+      def windows_console?
+        Rubik::Platform.windows? && @input.tty?
+      end
+
+      # Windows CONIN$#wait_readable can return nil even when bytes are
+      # immediately readable via read_nonblock. Poll in short slices and
+      # probe non-blockingly so keys are not missed or delayed until expiry.
+      def read_byte_windows_console(timeout)
+        deadline = @clock.call + timeout
+        byte = read_nonblock_byte
+        return byte unless byte.nil?
+
+        loop do
+          remaining = deadline - @clock.call
+          return nil if remaining <= 0
+
+          slice = [remaining, WINDOWS_POLL_SLICE].min
+          started = @clock.call
+          @input.wait_readable(slice)
+          byte = read_nonblock_byte
+          return byte unless byte.nil?
+
+          elapsed = @clock.call - started
+          pause = [slice - elapsed, deadline - @clock.call].min
+          sleep(pause) if pause.positive?
+        end
+      end
+
+      def read_nonblock_byte
+        byte = @input.read_nonblock(1, exception: false)
+        return :eof if byte.nil?
+        return nil if byte == :wait_readable
+
+        byte
       rescue IO::WaitReadable
         nil
       rescue EOFError

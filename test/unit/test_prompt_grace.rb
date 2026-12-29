@@ -197,8 +197,108 @@ class TestPromptGrace < Minitest::Test
     end
   end
 
-  def assert_clean
-    assert_equal :cooked, @input.console_mode
+  def test_windows_console_reads_byte_even_when_wait_readable_returns_nil
+    console = FakeIo.new(tty: true, wait_results: [nil], read_results: [:wait_readable, "\e"])
+    grace = Rubik::REPL::PromptGrace.new(input: console, output: @output, context: @ctx,
+                                         clock: -> { @now })
+    console.on_wait = ->(slice) { @now += slice }
+
+    Rubik::Platform.stub(:windows?, true) do
+      assert_equal :edit, grace.wait(1000)
+    end
+    assert_operator console.wait_calls.first, :<=, Rubik::REPL::PromptGrace::WINDOWS_POLL_SLICE
+    assert_operator @now, :<, 1.0
+    assert_clean_for(console)
+  end
+
+  def test_windows_console_handles_wait_readable_symbol_and_exception_until_deadline
+    console = FakeIo.new(tty: true, wait_results: [nil, nil],
+                         read_results: [:wait_readable, :wait_readable, IO::EAGAINWaitReadable])
+    grace = Rubik::REPL::PromptGrace.new(input: console, output: @output, context: @ctx,
+                                         clock: -> { @now })
+    console.on_wait = ->(slice) { @now += slice }
+
+    Rubik::Platform.stub(:windows?, true) do
+      assert_equal :execute, grace.wait(40)
+    end
+    assert_operator @now, :>=, 0.04
+    assert_operator console.wait_calls.size, :>=, 2
+    assert_clean_for(console)
+  end
+
+  def test_windows_console_treats_nil_and_eof_error_as_cancel
+    [nil, EOFError].each do |eof_result|
+      @now = 0.0
+      console = FakeIo.new(tty: true, wait_results: [nil], read_results: [eof_result])
+      grace = Rubik::REPL::PromptGrace.new(input: console, output: @output, context: @ctx,
+                                           clock: -> { @now })
+
+      Rubik::Platform.stub(:windows?, true) do
+        assert_equal :cancel, grace.wait(1000)
+      end
+      assert_clean_for(console)
+    end
+  end
+
+  def test_non_windows_and_non_tty_keep_wait_readable_contract
+    [true, false].each do |tty|
+      @now = 0.0
+      console = FakeIo.new(tty: tty, wait_results: [nil], read_results: ["\e"])
+      grace = Rubik::REPL::PromptGrace.new(input: console, output: @output, context: @ctx,
+                                           clock: -> { @now })
+      console.on_wait = ->(slice) { @now += slice }
+
+      Rubik::Platform.stub(:windows?, !tty) do
+        assert_equal :execute, grace.wait(250)
+      end
+      assert_equal [0.25], console.wait_calls
+      assert_empty console.read_calls
+      assert_clean_for(console)
+    end
+  end
+
+  def assert_clean_for(console)
+    assert_equal :cooked, console.console_mode
     assert_equal 0, @ctx.disposable_count
+  end
+
+  def assert_clean
+    assert_clean_for(@input)
+  end
+
+  # Minimal IO double for testing PromptGrace#read_byte directly.
+  class FakeIo
+    attr_accessor :console_mode, :on_wait
+    attr_reader :wait_calls, :read_calls
+
+    def initialize(tty:, wait_results:, read_results:)
+      @console_mode = :cooked
+      @tty = tty
+      @wait_results = wait_results.dup
+      @read_results = read_results.dup
+      @wait_calls = []
+      @read_calls = []
+    end
+
+    def tty? = @tty
+    def raw! = (@console_mode = :raw)
+    def nread = 0
+    def iflush = nil
+
+    def wait_readable(timeout)
+      @wait_calls << timeout
+      @on_wait&.call(timeout)
+      @wait_results.shift
+    end
+
+    def read_nonblock(size, exception: true)
+      @read_calls << [size, exception]
+      return :wait_readable if @read_results.empty?
+
+      result = @read_results.shift
+      raise result if result.is_a?(Class) && result <= Exception
+
+      result
+    end
   end
 end
