@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "prompt_grace"
+require_relative "console_io_errors"
 require_relative "../log"
 require_relative "../provider_key"
 require_relative "../config_reader"
@@ -138,11 +139,22 @@ module Rubik
 
         process_accepted_line(line, multiline_buffer, heredoc_delimiter, now)
       rescue Interrupt
-        @output.puts "^C"
+        begin
+          @output.puts "^C"
+        rescue StandardError => e
+          ConsoleIoErrors.log_once(:interrupt_echo, e)
+        end
         Rubik::UI::InterruptHandler.restore_console_after_interrupt
         { stop: false, buffer: [], delimiter: nil, last_line_at: last_line_at }
       rescue StandardError => e
-        @output.puts "[REPL Error] #{e.class}: #{e.message}"
+        if ConsoleIoErrors.transient?(e)
+          ConsoleIoErrors.log_once(:prompt_loop_console_io, e)
+        else
+          ConsoleIoErrors.notice_write(:repl_error_report) do
+            @output.puts "[REPL Error] #{e.class}: #{e.message}"
+          end
+          Rubik::Log.error(:repl, "prompt loop error: #{ConsoleIoErrors.describe(e)}")
+        end
         { stop: false, buffer: [], delimiter: nil, last_line_at: last_line_at }
       end
 
@@ -238,6 +250,14 @@ module Rubik
         else
           @reline.readline(prompt, add_history)
         end
+      rescue StandardError => e
+        # A stale Windows console handle (Errno::EBADF) from Reline's IO gate
+        # ends the read: nil flows into handle_eof, which stops the loop rather
+        # than spinning on a broken prompt.
+        raise unless ConsoleIoErrors.transient?(e)
+
+        ConsoleIoErrors.log_once(:reline_readline, e)
+        nil
       end
 
       # Issue #754: the prompt-side wake retry. Runs INSIDE the guard's
@@ -361,8 +381,17 @@ module Rubik
         else
           reader.call
         end
+      rescue StandardError => e
+        raise unless ConsoleIoErrors.transient?(e)
+
+        ConsoleIoErrors.log_once(:reline_restored_prompt, e)
+        nil
       ensure
-        scope&.dispose
+        begin
+          scope&.dispose
+        rescue StandardError => e
+          ConsoleIoErrors.log_once(:restored_prompt_dispose, e)
+        end
       end
     end
   end

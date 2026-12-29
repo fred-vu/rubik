@@ -2,6 +2,7 @@
 
 require "monitor"
 require_relative "../ui/capability"
+require_relative "console_io_errors"
 
 module Rubik
   module REPL
@@ -100,19 +101,16 @@ module Rubik
         end
       end
 
-      # Plan 109: wake a blocked empty readline by injecting an Enter.
-      # Reline 0.7.0's IO gates (ANSI/Windows/Dumb) all poll and re-check
-      # their ungetc buffer (10ms/100ms/100ms), so the injection reaches
-      # the blocked reader on every gate. The per-poll re-check is 0.7.0+
-      # behavior — rubik.gemspec floors that version and
-      # test/integration/test_reline_wakeup_contract.rb pins the real gate
-      # (on 0.6.x the injected Enter strands until the next keystroke).
-      # idle_and_empty? is re-evaluated inside this critical section (Monitor
-      # reentrancy makes the nested synchronize free); the residual window between check and gate
-      # consumption is inherent to Reline's thread model and accepted. A
-      # failing ungetc degrades to false — never raises into the kworker.
-      # with_reading never holds this monitor during readline, so this
-      # cannot deadlock with the reader.
+      # Plan 109: wake a blocked empty readline by injecting an Enter. Reline
+      # 0.7.0's IO gates (ANSI/Windows/Dumb) poll and re-check their ungetc
+      # buffer (10ms/100ms/100ms), so the injection reaches the blocked reader on
+      # every gate (per-poll re-check is 0.7.0+, floored in rubik.gemspec and
+      # pinned by test_reline_wakeup_contract.rb). idle_and_empty? is
+      # re-evaluated inside this critical section (Monitor reentrancy makes the
+      # nested synchronize free); the residual window between check and gate
+      # consumption is inherent to Reline's thread model and accepted. A failing
+      # ungetc degrades to false (never into the kworker); with_reading never
+      # holds this monitor during readline, so this cannot deadlock with it.
       def safe_wakeup!
         synchronize do
           return false if @collecting
@@ -146,11 +144,13 @@ module Rubik
       def write_notices(items, reading:)
         # Re-check under the guard monitor: with_reading does not hold it across the user's read, so the caller's flag can be stale (#635).
         effective_reading = reading && synchronize { @reading }
-        @write_monitor.synchronize do
-          @output.print "\r\e[2K" if effective_reading
-          items.each { |item| @output.puts item.to_s }
-          redisplay_cleanly if effective_reading
-          @output.flush if @output.respond_to?(:flush)
+        ConsoleIoErrors.notice_write(:terminal_notice_write) do
+          @write_monitor.synchronize do
+            @output.print "\r\e[2K" if effective_reading
+            items.each { |item| @output.puts item.to_s }
+            redisplay_cleanly if effective_reading
+            @output.flush if @output.respond_to?(:flush)
+          end
         end
       end
 

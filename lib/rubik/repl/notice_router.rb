@@ -8,6 +8,7 @@ require_relative "../redactor"
 require_relative "../subagent_contract/notices"
 require_relative "../text/conversation_rows"
 require_relative "pending_notice_queue"
+require_relative "console_io_errors"
 
 module Rubik
   module REPL
@@ -290,8 +291,10 @@ module Rubik
         if host_terminal_guard
           notices.each { |m| host_terminal_guard.print_safe_notice(m) }
         else
-          output.puts ""
-          notices.each { |m| output.puts m }
+          ConsoleIoErrors.notice_write(:subagent_notice_output) do
+            output.puts ""
+            notices.each { |m| output.puts m }
+          end
         end
       end
 
