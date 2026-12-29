@@ -74,11 +74,7 @@ module Rubik
           raise Rubik::Platform::SpawnError, "LSP spawn failed for #{argv.first}: #{e.class}: #{e.message}"
         end
         @server_identity = Rubik::Platform.process_identity(@wait_thr.pid)
-        # Binary mode: LSP framing is byte-exact. Text-mode pipes on Windows
-        # translate CRLF→LF on read, so Content-Length counts and read(len)
-        # disagree and the JSON body arrives truncated (the reader's old
-        # silent rescue-then-break hid this — no real server was ever
-        # spawned in tests).
+        # Binary mode: preserve byte-exact LSP Content-Length framing on Windows.
         @stdin.binmode
         @stdout.binmode
         @running = false
