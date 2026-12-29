@@ -243,9 +243,7 @@ module Rubik
       def apply_staged_prune_plan!
         return if @replaying
 
-        with_conversation_history_lock do
-          Rubik::Storage::Vakanuvis::Orientation.inject_session_start!(@conversation_history, @runtime_manager, config: @config) if @conversation_history.empty?
-        end
+        inject_session_start_orientation!
 
         harness = Rubik::Coeffects.get(@runtime_manager&.context, Rubik::Coeffects::PRUNER)
         return unless harness
@@ -303,6 +301,24 @@ module Rubik
           notice_router.subagent_notices_mutex.synchronize(&)
         else
           yield
+        end
+      end
+
+      # Build the orientation message outside the conversation history lock so
+      # synchronous Vakanuvis store reads do not block bus-thread notice
+      # injection (issue #1325). Re-check emptiness under the lock before
+      # inserting so concurrent population skips cleanly.
+      def inject_session_start_orientation!
+        return unless with_conversation_history_lock { @conversation_history.empty? }
+
+        hook = Rubik::Storage::Vakanuvis::Orientation.resolve_hook(@runtime_manager, config: @config)
+        return if hook.nil? || hook.session_oriented?
+
+        msg = hook.build_message(@config)
+        return unless msg
+
+        with_conversation_history_lock do
+          hook.apply_session_start!(@conversation_history, msg) if @conversation_history.empty?
         end
       end
 

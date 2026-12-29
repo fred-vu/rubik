@@ -43,6 +43,10 @@ module Rubik
             @disposed
           end
 
+          def session_oriented?
+            @session_oriented
+          end
+
           def reset_session!
             @session_oriented = false
           end
@@ -84,6 +88,18 @@ module Rubik
 
             msg = build_message(config)
             return nil unless msg
+
+            apply_session_start!(history, msg)
+          end
+
+          def apply_session_start!(history, msg)
+            return nil if @disposed || !history.is_a?(Array) || !msg
+
+            if history.any? { |m| Orientation.orientation_message?(m) }
+              @session_oriented = true
+              return nil
+            end
+            return nil if @session_oriented
 
             @session_oriented = true
             Orientation.deduplicate_and_insert_start!(history, msg)

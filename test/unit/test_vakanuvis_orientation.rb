@@ -267,6 +267,52 @@ class TestVakanuvisOrientation < Minitest::Test
     shell&.stop
   end
 
+  # Issue #1325: TurnRecorder#apply_staged_prune_plan! must not hold the
+  # conversation history mutex across synchronous Vakanuvis store reads, and
+  # must skip insertion if the history is populated concurrently.
+  def test_apply_staged_prune_plan_builds_orientation_outside_history_lock
+    cfg = build_config
+    shell = Rubik::REPL::Shell.new(config: cfg, output: StringIO.new, root_dir: @root)
+    harness = Rubik::Coeffects.get(shell.runtime_manager.context, Rubik::Coeffects::VAKANUIS)
+    seed_topics!(harness, 2)
+    store = harness.store
+    mutex = shell.notice_router.subagent_notices_mutex
+
+    lock_held_during_io = []
+    [:refs, :list, :get].each do |meth|
+      orig = store.method(meth)
+      store.define_singleton_method(meth) do |*args, **kwargs|
+        lock_held_during_io << meth if mutex.owned?
+        orig.call(*args, **kwargs)
+      end
+    end
+
+    assert_empty shell.conversation_history
+    shell.apply_staged_prune_plan!
+    assert_empty lock_held_during_io, "store reads (#{lock_held_during_io.inspect}) must not run under conversation history lock"
+    assert_equal(1, shell.conversation_history.count { |m| Rubik::Storage::Vakanuvis::Orientation.orientation_message?(m) })
+
+    # Concurrent population during store read skips insertion cleanly.
+    shell.conversation_history.clear
+    hook = Rubik::Storage::Vakanuvis::Orientation.resolve_hook(shell.runtime_manager, config: cfg)
+    hook.reset_session!
+    injected_during_read = false
+    orig_list = store.method(:list)
+    store.define_singleton_method(:list) do |*args, **kwargs|
+      unless injected_during_read
+        injected_during_read = true
+        mutex.synchronize { shell.conversation_history << { role: "user", content: "concurrent notice" } }
+      end
+      orig_list.call(*args, **kwargs)
+    end
+
+    shell.apply_staged_prune_plan!
+    assert_equal [{ role: "user", content: "concurrent notice" }], shell.conversation_history
+    refute hook.session_oriented?, "skipped insertion must not mark the session as oriented"
+  ensure
+    shell&.stop
+  end
+
   # ---- 6. Stale orientation messages are droppable by Compactor -------------
 
   def test_orientation_message_is_not_goal_pinned_and_is_droppable_by_compactor
