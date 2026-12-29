@@ -194,14 +194,15 @@ module Rubik
           end
           return [[], 0] if cards.empty?
 
-          all_lines = cards.sort_by { |s| [bound.key(s.id), s.row] }.filter_map do |s|
+          sorted = cards.sort_by { |s| [bound.key(s.id), s.row] }
+          total = sorted.size
+          selected = limit ? sorted.first(limit.to_i) : sorted
+          shown = selected.filter_map do |s|
             record = store.get(type: "memory", id: s.id)
             next unless record # list→get arası silme yarışı (review L2)
 
             "- #{bound.key(s.id)} — #{s.title} — #{first_body_line(record)} — #{store.uri_for('memory', s.id)}"
           end
-          total = all_lines.size
-          shown = limit ? all_lines.first(limit.to_i) : all_lines
           [shown, total]
         end
 

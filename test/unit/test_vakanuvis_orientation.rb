@@ -101,6 +101,34 @@ class TestVakanuvisOrientation < Minitest::Test
     ctx&.dispose
   end
 
+  def test_topic_lines_slices_before_calling_store_get
+    cfg = build_config
+    ctx = Rubik::Runtime::Context.new
+    harness = bind_vakanuvis(ctx, config: cfg)
+    seed_topics!(harness, 5)
+
+    store = harness.store
+    get_calls = 0
+    original_get = store.method(:get)
+    store.define_singleton_method(:get) do |*args, **kwargs|
+      get_calls += 1
+      original_get.call(*args, **kwargs)
+    end
+
+    lines, total = Rubik::Storage::Vakanuvis::Orientation.topic_lines(store, limit: 2)
+    assert_equal 2, lines.size
+    assert_equal 5, total, "total must still report the full active card count"
+    assert_equal 2, get_calls, "store.get must be called at most limit times"
+
+    get_calls = 0
+    zero_lines, zero_total = Rubik::Storage::Vakanuvis::Orientation.topic_lines(store, limit: 0)
+    assert_equal [], zero_lines
+    assert_equal 5, zero_total
+    assert_equal 0, get_calls, "store.get must not be called when limit is 0"
+  ensure
+    ctx&.dispose
+  end
+
   # ---- 3. Session start injection (once per session, before first model call)
 
   def test_fresh_session_with_cards_injects_one_orientation_message_before_first_model_call
