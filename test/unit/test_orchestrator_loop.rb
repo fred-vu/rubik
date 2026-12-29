@@ -596,4 +596,84 @@ class TestOrchestratorLoop < Minitest::Test
     # Full JSON schema dump must not be duplicated into the prompt anymore
     refute_includes system_msg[:content], '"parameters"'
   end
+
+  # --- on_run_ready hook (issue #1312) ---
+
+  def test_on_run_ready_runs_after_reset_and_before_step_one_drain_and_llm_call
+    order = []
+    seen_loop = nil
+    loop_inst = create_loop(provider: @provider)
+
+    original_reset = loop_inst.subagent_notice_inbox.method(:reset_for_new_run!)
+    loop_inst.subagent_notice_inbox.define_singleton_method(:reset_for_new_run!) do
+      order << :reset
+      original_reset.call
+    end
+
+    original_drain = loop_inst.method(:drain_subagent_notices_into_history!)
+    loop_inst.define_singleton_method(:drain_subagent_notices_into_history!) do
+      order << :drain
+      original_drain.call
+    end
+
+    @provider.define_singleton_method(:complete) do |messages, opts = {}|
+      order << :llm
+      @complete_called = true
+      @last_messages = messages
+      @last_opts = opts
+      Rubik::LLM::Response.new(text: '{"tool": "finish", "args": { "message": "done" }}')
+    end
+
+    res = loop_inst.run("hook ordering", on_run_ready: lambda { |inst|
+      order << :on_run_ready
+      seen_loop = inst
+    })
+
+    assert res[:ok]
+    assert_same loop_inst, seen_loop
+    assert_equal [:reset, :on_run_ready, :drain, :llm], order
+  end
+
+  def test_on_run_ready_notices_are_visible_in_step_one_history
+    loop_inst = create_loop(provider: @provider)
+    loop_inst.enqueue_subagent_notice({ kind: :completed, id: "pre-loop-1", role: "Stale", state: "completed" })
+
+    step_one_history = nil
+    @provider.define_singleton_method(:complete) do |messages, opts = {}|
+      step_one_history ||= messages.map(&:dup)
+      @complete_called = true
+      @last_messages = messages
+      @last_opts = opts
+      Rubik::LLM::Response.new(text: '{"tool": "finish", "args": { "message": "done" }}')
+    end
+
+    res = loop_inst.run("hook notice delivery", on_run_ready: lambda { |inst|
+      inst.enqueue_subagent_notice({ kind: :completed, id: "ready-1", role: "Worker", state: "completed" })
+    })
+
+    assert res[:ok]
+    combined = step_one_history.map { |m| m[:content].to_s }.join("\n")
+    refute_includes combined, "pre-loop-1"
+    assert_includes combined, "ready-1"
+  end
+
+  def test_run_without_on_run_ready_drops_pre_loop_notices
+    loop_inst = create_loop(provider: @provider)
+    loop_inst.enqueue_subagent_notice({ kind: :completed, id: "pre-loop-drop", role: "Stale", state: "completed" })
+
+    step_one_history = nil
+    @provider.define_singleton_method(:complete) do |messages, opts = {}|
+      step_one_history ||= messages.map(&:dup)
+      @complete_called = true
+      @last_messages = messages
+      @last_opts = opts
+      Rubik::LLM::Response.new(text: '{"tool": "finish", "args": { "message": "done" }}')
+    end
+
+    res = loop_inst.run("no hook")
+
+    assert res[:ok]
+    combined = step_one_history.map { |m| m[:content].to_s }.join("\n")
+    refute_includes combined, "pre-loop-drop"
+  end
 end

@@ -107,7 +107,8 @@ module Rubik
 
       def extend_budget(extra_steps) = (@max_steps += extra_steps.to_i)
 
-      def run(task_prompt, model: nil, plan_only: false, goal_mode: false, initial_context: nil, conversation_history: [], cancellation_token: nil, cancel_check: nil, context: nil)
+      def run(task_prompt, model: nil, plan_only: false, goal_mode: false, initial_context: nil, conversation_history: [],
+              cancellation_token: nil, cancel_check: nil, context: nil, on_run_ready: nil)
         @step_count = 0
         @history = []
         @cancellation_token = cancellation_token
@@ -157,6 +158,7 @@ module Rubik
           Rubik::Storage::Vakanuvis::Orientation.inject_session_start!(@history, @runtime_manager, config: @config)
           @history << { role: "user", content: formatted_task }
 
+          on_run_ready&.call(self)
           execute_steps(opts: opts, plan_only: plan_only)
         ensure
           @loop_context&.dispose
