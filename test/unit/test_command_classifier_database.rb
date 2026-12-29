@@ -132,6 +132,27 @@ class TestCommandClassifierDatabase < Minitest::Test
     assert_equal :readonly, gci.classification
   end
 
+  def test_pwsh_shell_hint_normalization
+    ["pwsh", "powershell", :pwsh, :powershell].each do |shell_hint|
+      rm_def = @db.get("rm", shell: shell_hint)
+      assert rm_def, "expected PwshRules entry for rm with shell: #{shell_hint.inspect}"
+      assert_equal "Remove-Item", rm_def.command, "shell: #{shell_hint.inspect} should resolve rm via PwshRules"
+      assert @db.key?("rm", shell: shell_hint), "key? should return true for rm with shell: #{shell_hint.inspect}"
+    end
+
+    [nil, "bash", "cmd"].each do |shell_hint|
+      rm_def = @db.get("rm", shell: shell_hint)
+      assert rm_def, "expected YAML entry for rm with shell: #{shell_hint.inspect}"
+      assert_equal "rm", rm_def.command, "shell: #{shell_hint.inspect} should prefer YAML definition for rm"
+      assert @db.key?("rm", shell: shell_hint)
+
+      cmdlet_def = @db.get("Remove-Item", shell: shell_hint)
+      assert cmdlet_def, "expected PwshRules fallback for Remove-Item with shell: #{shell_hint.inspect}"
+      assert_equal "Remove-Item", cmdlet_def.command
+      assert @db.key?("Remove-Item", shell: shell_hint)
+    end
+  end
+
   def test_key_keys_size_are_consistent
     assert @db.key?("git")
     refute @db.key?("definitely-not-a-command-xyz")

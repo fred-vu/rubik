@@ -6,6 +6,12 @@ module Rubik
   module Security
     module Classifier
       module PwshRules
+        SHELL_NAMES = ["pwsh", "powershell"].freeze
+
+        def self.powershell_shell?(shell)
+          SHELL_NAMES.include?(shell.to_s.downcase)
+        end
+
         def self.definitions
           @definitions ||= build_definitions
         end

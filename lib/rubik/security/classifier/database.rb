@@ -63,7 +63,7 @@ module Rubik
 
           key_s = self.class.yaml_str(key)
 
-          return PwshRules[key_s] if shell == :powershell && PwshRules.key?(key_s)
+          return PwshRules[key_s] if PwshRules.powershell_shell?(shell) && PwshRules.key?(key_s)
 
           synchronize do
             if @cache.key?(key_s)
@@ -84,7 +84,7 @@ module Rubik
           return false if key.nil?
 
           key_s = self.class.yaml_str(key)
-          return true if shell == :powershell && PwshRules.key?(key_s)
+          return true if PwshRules.powershell_shell?(shell) && PwshRules.key?(key_s)
 
           synchronize { @cache.key?(key_s) || @files.key?(key_s) || PwshRules.key?(key_s) }
         end

@@ -2,6 +2,7 @@
 
 require_relative "parsers/bash"
 require_relative "parsers/powershell"
+require_relative "pwsh_rules"
 require_relative "../../platform"
 
 module Rubik
@@ -13,9 +14,7 @@ module Rubik
           # :pwsh / :powershell or "powershell". All select the PowerShell
           # grammar so the shell hint from the sandbox driver is honoured
           # (issue #742).
-          is_pwsh = ["pwsh", "powershell"].include?(shell.to_s.downcase)
-
-          if is_pwsh
+          if PwshRules.powershell_shell?(shell)
             Parsers::PowerShell.parse(expression)
           else
             Parsers::Bash.parse(expression)
