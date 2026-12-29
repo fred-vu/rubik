@@ -187,8 +187,8 @@ ui:
   paste_join_window_ms: 120
 
   # Delay before a user prompt starts in the interactive terminal (milliseconds).
-  # Non-negative integer; 0 disables the window, 2000 gives two seconds.
-  prompt_grace_window_ms: 1000
+  # Non-negative integer; 0 disables the window (default), 2000 gives two seconds.
+  prompt_grace_window_ms: 0
   # Quiet notice buffer: when true, background subagent or task notifications
   # are not printed straight to the screen; they queue up in the notice_inbox and are
   # flushed in bulk before the next prompt (!config set ui.quiet_notices true).
@@ -1213,9 +1213,10 @@ that project is next written or you remove it manually.
 ## Editing a submitted prompt
 
 In a real interactive terminal, free-text prompts wait for
-`ui.prompt_grace_window_ms` milliseconds before execution. The default is `1000`.
-Use `!config set ui.prompt_grace_window_ms 0` to disable this, or
-`!config set ui.prompt_grace_window_ms 2000` for two seconds. Values must be
+`ui.prompt_grace_window_ms` milliseconds before execution. The default is `0`
+(disabled). Use `!config set ui.prompt_grace_window_ms 1000` to enable a
+one-second window, or `!config set ui.prompt_grace_window_ms 2000` for two
+seconds. Values must be
 non-negative integers. Changes apply to the next submission; a running window
 keeps its original duration.
 

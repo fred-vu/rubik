@@ -137,7 +137,7 @@ module Rubik
           "statusline_template" => "{model} · ctx {ctx} · {dirty} · sandbox {sandbox}",
           "input_box" => false,
           "paste_join_window_ms" => 120, # Plan 91: lines arriving within this gap join into one paste turn
-          "prompt_grace_window_ms" => 1000,
+          "prompt_grace_window_ms" => 0,
           "quiet_notices" => false # Plan 105: buffer background notices to inbox until prompt/enter
         },
         "workspace" => {

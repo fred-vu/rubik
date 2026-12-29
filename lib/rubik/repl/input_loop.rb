@@ -355,7 +355,7 @@ module Rubik
         return execute_input(text) unless prompt_grace_interactive?
 
         if CommandParser.parse(text).type == :prompt
-          milliseconds = Rubik::Config.get(@config, "ui.prompt_grace_window_ms", 1000)
+          milliseconds = Rubik::Config.get(@config, "ui.prompt_grace_window_ms", 0)
           outcome = PromptGrace.new(input: @input, output: @output,
                                     context: @runtime_manager&.context).wait(milliseconds)
           if outcome == :edit
