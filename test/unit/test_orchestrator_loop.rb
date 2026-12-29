@@ -676,4 +676,45 @@ class TestOrchestratorLoop < Minitest::Test
     combined = step_one_history.map { |m| m[:content].to_s }.join("\n")
     refute_includes combined, "pre-loop-drop"
   end
+
+  # --- Issue #1322: skip redundant prompt refresh on step 1 ---
+
+  def test_run_skips_redundant_prompt_refresh_on_step_one_and_refreshes_on_step_two
+    File.write(File.join(@temp_dir, "note.txt"), "hello")
+    fingerprint_calls = 0
+    render_calls = 0
+    thinking_step_snapshot = nil
+
+    @on_step = lambda do |event|
+      next unless event[:type] == :thinking
+
+      thinking_step_snapshot = { fingerprint_calls: fingerprint_calls, render_calls: render_calls } if event[:step] == 1
+    end
+
+    @provider.responses = [
+      Rubik::LLM::Response.new(text: "", tool_calls: [{ "tool" => "read_file", "args" => { "path" => "note.txt" } }]),
+      '{"tool": "finish", "args": { "message": "done" }}'
+    ]
+    loop_inst = create_loop(max_steps: 5)
+
+    original_fp = loop_inst.method(:prompt_state_fingerprint)
+    loop_inst.define_singleton_method(:prompt_state_fingerprint) do |**kwargs|
+      fingerprint_calls += 1
+      original_fp.call(**kwargs)
+    end
+
+    original_render = loop_inst.method(:render_system_prompt)
+    loop_inst.define_singleton_method(:render_system_prompt) do |**kwargs|
+      render_calls += 1
+      original_render.call(**kwargs)
+    end
+
+    res = loop_inst.run("two-step task")
+
+    assert res[:ok]
+    assert_equal({ fingerprint_calls: 1, render_calls: 1 }, thinking_step_snapshot,
+                 "step 1 must not re-fingerprint or re-render the prompt before :thinking")
+    assert_equal 2, fingerprint_calls, "step 2 must still run the prompt refresh fingerprint check"
+    assert_equal 1, render_calls, "unchanged state on step 2 must not re-render the system prompt"
+  end
 end

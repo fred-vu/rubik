@@ -159,7 +159,7 @@ module Rubik
           @history << { role: "user", content: formatted_task }
 
           on_run_ready&.call(self)
-          execute_steps(opts: opts, plan_only: plan_only)
+          execute_steps(opts: opts, plan_only: plan_only, prompt_fresh: true)
         ensure
           @loop_context&.dispose
           @cancellation_token = nil
@@ -323,11 +323,12 @@ module Rubik
       def provider_registry_key = provider_resolver.registry_key
       def provider_llm_config(key, default) = provider_resolver.llm_config(key, default)
 
-      def execute_steps(opts:, plan_only: false)
+      def execute_steps(opts:, plan_only: false, prompt_fresh: false)
         opts[:prompt_caching] = false if safe_config("llm.prompt_caching", "auto").to_s == "off" # #810 item 5: prompt-cache toggle
         @invalid_tool_count = 0
         turn_executor.reset!
         warned = false
+        skip_prompt_refresh = prompt_fresh
 
         while @step_count < @max_steps
           check_cancelled!
@@ -337,7 +338,11 @@ module Rubik
           drain_subagent_notices_into_history!
           @step_count += 1
 
-          refresh_system_prompt_if_needed!(mode: loop_mode(plan_only, goal_mode?), plan_only: plan_only)
+          if skip_prompt_refresh
+            skip_prompt_refresh = false
+          else
+            refresh_system_prompt_if_needed!(mode: loop_mode(plan_only, goal_mode?), plan_only: plan_only)
+          end
           warned = @budget_manager.evaluate_step_budget_warning!(warned)
           verify_goal_ledger! if goal_mode?
           @budget_manager.evaluate_context_compaction!
