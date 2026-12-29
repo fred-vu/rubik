@@ -574,6 +574,39 @@ class TestUIMarkdownStream < Minitest::Test
     results.each { |mod| assert_same ::TTY::Markdown, mod }
   end
 
+  def test_parse_block_passes_explicit_mode_on_windows_to_avoid_tput
+    seen_opts = nil
+    fake_md = Object.new
+    fake_md.define_singleton_method(:parse) do |src, **opts|
+      seen_opts = opts
+      src
+    end
+    orig_windows = Rubik::Platform.method(:windows?)
+    orig_md = Rubik::UI::MarkdownStream.method(:tty_markdown)
+    env_snap = snapshot_env("COLORTERM", "TERM", "WT_SESSION")
+    Rubik::UI::MarkdownStream.define_singleton_method(:tty_markdown) { fake_md }
+    begin
+      Rubik::Platform.define_singleton_method(:windows?) { true }
+      ENV.delete("COLORTERM")
+      ENV.delete("TERM")
+      ENV.delete("WT_SESSION")
+      Rubik::UI::MarkdownStream.parse_block_or_fallback("hi")
+      assert_equal({ color: :always, mode: 8 }, seen_opts)
+
+      ENV["COLORTERM"] = "truecolor"
+      Rubik::UI::MarkdownStream.parse_block_or_fallback("hi")
+      assert_equal({ color: :always, mode: 256 }, seen_opts)
+
+      Rubik::Platform.define_singleton_method(:windows?) { false }
+      Rubik::UI::MarkdownStream.parse_block_or_fallback("hi")
+      assert_equal({ color: :always }, seen_opts)
+    ensure
+      restore_env(env_snap)
+      Rubik::Platform.define_singleton_method(:windows?, orig_windows)
+      Rubik::UI::MarkdownStream.define_singleton_method(:tty_markdown, orig_md)
+    end
+  end
+
   private
 
   def probe_loaded_features(body)

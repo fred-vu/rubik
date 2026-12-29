@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative "../platform"
 require_relative "capability"
 require_relative "markdown_block_splitter"
 require_relative "markdown_preprocessor"
@@ -158,9 +159,24 @@ module Rubik
       # visible content, so it renders as nil instead of raw markers. Any
       # other parser failure degrades to the stripped raw block (#559-safe).
       def self.parse_block_or_fallback(safe, raw_safe: safe)
-        tty_markdown.parse(safe, color: :always)
+        # On Windows, omit-default `mode: TTY::Color.mode` runs `tput colors
+        # 2>/dev/null` via cmd.exe when Git/MSYS tput is on PATH, printing
+        # "The system cannot find the path specified." to stderr.
+        if Rubik::Platform.windows?
+          tty_markdown.parse(safe, color: :always, mode: windows_color_mode)
+        else
+          tty_markdown.parse(safe, color: :always)
+        end
       rescue StandardError
         fence_only?(raw_safe) ? nil : raw_safe
+      end
+
+      def self.windows_color_mode
+        return 256 if ENV["COLORTERM"].to_s.match?(/truecolor|24bit/i)
+        return 256 if ENV["TERM"].to_s.match?(/256color|truecolor|24bit|direct/i)
+        return 256 if !ENV["WT_SESSION"].to_s.empty? && $stdout.tty?
+
+        8
       end
 
       def self.fence_only?(text)
