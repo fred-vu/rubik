@@ -247,4 +247,71 @@ class TestUISpinner < Minitest::Test
   ensure
     spinner&.stop
   end
+
+  # Issue #1327: initial TTY::Spinner#spin IO must not run while holding @mutex
+  # or block Spinner#start on a slow terminal write.
+  def test_mutex_not_held_during_slow_initial_spin_io
+    entered_print = Queue.new
+    release_print = Queue.new
+    slow_tty = Class.new do
+      def initialize(entered, release)
+        @entered = entered
+        @release = release
+        @first = true
+      end
+
+      def tty?
+        true
+      end
+
+      def print(*)
+        if @first
+          @first = false
+          @entered << true
+          @release.pop
+        end
+        nil
+      end
+
+      def flush; end
+    end
+
+    io = slow_tty.new(entered_print, release_print)
+    spinner = Rubik::UI::Spinner.new(io, theme)
+
+    started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    spinner.start(step: 1, max_steps: 5)
+    start_elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at
+
+    assert entered_print.pop(timeout: 2.0), "initial spin should invoke io.print on the tick thread"
+    assert_operator start_elapsed, :<, 0.25, "Spinner#start must not block on slow initial TTY IO"
+
+    mutex = spinner.instance_variable_get(:@mutex)
+    acquired = mutex.try_lock
+    assert acquired, "@mutex must not be held while initial TTY::Spinner#spin IO is blocked"
+    mutex.unlock if acquired
+    assert spinner.spinning?, "spinning? must return without blocking on slow initial spin IO"
+  ensure
+    release_print << true
+    spinner&.stop
+  end
+
+  # Issue #1327: disabling Theme must suppress cursor and erase CSI escape
+  # sequences even when the output reports tty? == true.
+  def test_disabled_theme_emits_no_csi_escape_sequences_on_tty
+    io = FakeTTYIO.new
+    spinner = Rubik::UI::Spinner.new(io, Rubik::UI::Theme.new(enabled: false))
+
+    spinner.start(step: 1, max_steps: 5)
+    assert wait_until(2.0, step: 0.01) { !io.string.empty? }, "plain spinner should still render a frame"
+    spinner.stop(final: "done\n")
+
+    refute_match(/\e\[/, io.string, "Theme(enabled: false) must not emit CSI escape sequences")
+    refute_includes io.string, "\e", "Theme(enabled: false) must not emit raw ESC bytes"
+    assert_includes io.string, "Thinking [1/5]"
+    assert_match(/\r +\r+done\n\z/, io.string,
+                 "final output must follow a plain line clear, not concatenate onto the last frame")
+  ensure
+    spinner&.stop
+  end
 end
