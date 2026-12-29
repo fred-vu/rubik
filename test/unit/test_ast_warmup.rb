@@ -111,4 +111,74 @@ class TestAstWarmup < Minitest::Test
     first_thr.join(1)
     assert_equal [true], observed_tokens, "previous run's cancellation token must remain requested"
   end
+
+  def test_perform_warm_ast_graph_skips_cached_added_files_but_retries_failed_and_modified
+    dir = Dir.mktmpdir("rubik_ast_warmup_test")
+    home_dir = Dir.mktmpdir("rubik_ast_warmup_home")
+    cached = File.join(dir, "cached.rb")
+    fresh = File.join(dir, "fresh.rb")
+    modified = File.join(dir, "modified.rb")
+    failed = File.join(dir, "failed.rb")
+    notes = File.join(dir, "README.md")
+    File.binwrite(cached, "class Cached; end\n")
+    File.binwrite(fresh, "class Fresh; end\n")
+    File.binwrite(modified, "class Modified; end\n")
+    File.binwrite(failed, "class Failed; end\n")
+    File.binwrite(notes, "# notes\n")
+
+    store = Rubik::AST::CacheStore.new(root_dir: dir, home_dir: home_dir)
+    seed_graph = Rubik::AST::Graph.new
+    seed_graph.index_file(cached)
+    seed_graph.index_file(modified)
+    seed_graph.save_to_cache(store)
+
+    graph = Rubik::AST::Graph.new
+    graph.load_from_cache(store)
+    graph.index_file(failed)
+    graph.instance_variable_get(:@extraction_status)[File.expand_path(failed)] = :failed
+
+    indexed_calls = []
+    original_index_file = graph.method(:index_file)
+    graph.define_singleton_method(:index_file) do |path, *args|
+      indexed_calls << File.basename(path)
+      original_index_file.call(path, *args)
+    end
+
+    save_calls = 0
+    original_save = graph.method(:save_to_cache)
+    graph.define_singleton_method(:save_to_cache) do |s|
+      save_calls += 1
+      original_save.call(s)
+    end
+
+    host = WarmupHost.new
+    buffer_mgr = Struct.new(:root_dir).new(dir)
+    index = Rubik::Context::Index.new(root_dir: dir)
+    host.instance_variable_set(:@ast_graph, graph)
+    host.instance_variable_set(:@buffer_manager, buffer_mgr)
+    host.instance_variable_set(:@context_index, index)
+    host.instance_variable_set(:@cache_store, store)
+
+    # First scan: cached & modified come from CacheStore (skipped); fresh is new; failed retries.
+    host.perform_warm_ast_graph
+    assert_equal ["failed.rb", "fresh.rb"], indexed_calls.sort
+    assert_equal 1, save_calls
+
+    # No-op warm-up with only unsupported README.md already present must not rewrite cache.
+    indexed_calls.clear
+    save_calls = 0
+    host.perform_warm_ast_graph
+    assert_empty indexed_calls
+    assert_equal 0, save_calls
+
+    # Subsequent scan: modifying a file places it in delta[:modified], which must always re-index.
+    File.binwrite(modified, "class Modified; def added; end; end\n")
+    host.perform_warm_ast_graph
+    assert_equal ["modified.rb"], indexed_calls
+    assert_equal 1, save_calls
+  ensure
+    host&.context&.dispose unless host&.context&.disposed?
+    remove_temp_dir(dir) if dir
+    remove_temp_dir(home_dir) if home_dir
+  end
 end

@@ -131,19 +131,27 @@ module Rubik
         root_d = @buffer_manager&.root_dir || Dir.pwd
         delta = @context_index.incremental_scan
         indexed_files = @ast_graph.indexed_paths
+        indexed_set = indexed_files.to_h { |path| [Rubik::Platform.normalize_path(File.expand_path(path)), true] }
+        modified_set = delta[:modified].to_h { |rel_file| [rel_file, true] }
 
-        files_to_index = delta[:added] + delta[:modified]
-
-        @context_index.files.each_key do |rel_file|
+        # Skip delta[:added] entries already loaded cleanly in @ast_graph (e.g.
+        # from a verified CacheStore on boot) so startup warm-up does not
+        # re-parse the whole repo; always re-index delta[:modified] and retry
+        # :failed/:unavailable entries after retry_failed_parsers!.
+        candidates = (delta[:added] + delta[:modified] + @context_index.files.keys).uniq
+        files_to_process = []
+        candidates.each do |rel_file|
           break if stop_requested.call
 
-          full_path = File.join(root_d, rel_file)
-          files_to_index << rel_file if Rubik::AST::Extractor.supports_path?(full_path) && !(indexed_files.include?(full_path) || indexed_files.include?(rel_file))
-        end
+          full_path = File.expand_path(rel_file, root_d)
+          next unless Rubik::AST::Extractor.supports_path?(full_path) && File.exist?(full_path)
 
-        files_to_process = files_to_index.uniq.select do |rel_file|
-          full_path = File.join(root_d, rel_file)
-          Rubik::AST::Extractor.supports_path?(full_path) && File.exist?(full_path)
+          if modified_set[rel_file]
+            files_to_process << rel_file
+          else
+            norm = Rubik::Platform.normalize_path(full_path)
+            files_to_process << rel_file if !indexed_set[norm] || [:failed, :unavailable].include?(@ast_graph.extraction_status(full_path))
+          end
         end
         total_operations = files_to_process.length + delta[:deleted].length
         @ast_graph.update_warmup(warmup_token, indexed: 0, total: total_operations) if warmup_token
@@ -152,7 +160,7 @@ module Rubik
         files_to_process.each do |rel_file|
           break if stop_requested.call
 
-          full_path = File.join(root_d, rel_file)
+          full_path = File.expand_path(rel_file, root_d)
           @ast_graph.index_file(full_path)
           completed_operations += 1
           @ast_graph.update_warmup(warmup_token, indexed: completed_operations, total: total_operations) if warmup_token
@@ -161,7 +169,7 @@ module Rubik
         delta[:deleted].each do |rel_file|
           break if stop_requested.call
 
-          full_path = File.join(root_d, rel_file)
+          full_path = File.expand_path(rel_file, root_d)
           @ast_graph.remove_file(full_path)
           completed_operations += 1
           @ast_graph.update_warmup(warmup_token, indexed: completed_operations, total: total_operations) if warmup_token
@@ -172,7 +180,7 @@ module Rubik
         purged = Rubik::Runtime::ASTService.purge_stale_entries!(@ast_graph, @context_index, root_d)
 
         if @cache_store && File.directory?(root_d) && !stop_requested.call &&
-           (!files_to_index.empty? || !delta[:deleted].empty? || purged.positive?)
+           (!files_to_process.empty? || !delta[:deleted].empty? || purged.positive?)
           @ast_graph.save_to_cache(@cache_store)
         end
       rescue StandardError, SystemStackError => e
