@@ -14,6 +14,30 @@ class TestLLMFormatter < Minitest::Test
     assert_equal tools, Rubik::LLM::BaseFormatter.format_tools(tools)
   end
 
+  def test_normalized_history_only_emits_paired_tool_results
+    history = [
+      { role: "user", content: "question" },
+      { role: "assistant", content: "answer" },
+      { role: "tool", tool_call_id: "orphan", content: "stale" },
+      { role: "assistant", tool_calls: [{ tool: "read_file" }, { tool: "calc", id: "c2" }] },
+      { role: "tool", tool_call_id: "c2", content: "two" },
+      { role: "tool", content: "one" },
+      { role: "tool", content: "extra" }
+    ]
+    normalized = Rubik::LLM::MessageSanitizer.normalize(history)
+    expected_ids = ["c2", "call_fmt_2_0"]
+
+    openai = Rubik::LLM::OpenAIFormatter.new.format_messages(normalized)
+    assert_equal expected_ids, openai.filter_map { |row| row["tool_call_id"] }
+
+    anthropic = Rubik::LLM::AnthropicFormatter.new.format_messages(normalized)
+    assert_equal expected_ids, anthropic.last["content"].map { |block| block["tool_use_id"] }
+
+    _instructions, items = Rubik::LLM::ResponsesFormatter.new.format_input(normalized)
+    outputs = items.select { |item| item["type"] == "function_call_output" }
+    assert_equal expected_ids, outputs.map { |item| item["call_id"] }
+  end
+
   def test_openai_formatter_messages_and_tools
     formatter = Rubik::LLM::OpenAIFormatter.new
 

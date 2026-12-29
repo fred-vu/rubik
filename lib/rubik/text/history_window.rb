@@ -15,9 +15,8 @@ module Rubik
       module_function
 
       # Drops the oldest entries until the estimate fits the ceiling;
-      # max_entries is an absolute cap; the most recent min_entries messages
-      # always survive. The window is guaranteed to open with a user turn —
-      # strict providers (Anthropic) require it.
+      # max_entries is an absolute cap. The token pass stops at min_entries,
+      # then discards any leading fragment until a user turn or an empty window.
       def trim_history_to_budget(history, ceiling:, max_entries: nil, min_entries: 4)
         return history if history.nil? || history.empty?
 
@@ -27,8 +26,10 @@ module Rubik
         limit = ceiling&.positive? ? ceiling : nil
         trimmed = trimmed.last(trimmed.size - 1) while limit && trimmed.size > min_entries && TokenEstimator.estimate_history(trimmed) > limit
 
-        trimmed = trimmed.last(trimmed.size - 1) while trimmed.size > 1 && ConversationRows.role_of(trimmed.first) != "user"
-        trimmed
+        start = trimmed.index { |row| ConversationRows.role_of(row) == "user" }
+        return [] unless start
+
+        start.zero? ? trimmed : trimmed.drop(start)
       end
     end
   end

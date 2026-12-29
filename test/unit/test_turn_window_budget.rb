@@ -54,6 +54,22 @@ class TestTurnWindowBudget < Minitest::Test
     assert_equal 2, out.size
   end
 
+  def test_window_drops_a_lone_non_user_row
+    ["tool", "assistant"].each do |role|
+      history = [{ role: "user", content: "q" }, { role: role, content: "last" }]
+      assert_empty Rubik::Prompt::ContextCompactor.trim_history_to_budget(history, ceiling: nil, max_entries: 1)
+      assert_empty Rubik::Prompt::ContextCompactor.trim_history_to_budget(history, ceiling: 1, min_entries: 1)
+    end
+  end
+
+  def test_summary_does_not_precede_an_orphan_tool
+    harness = TrimHarness.new([{ role: "tool", content: "orphan" }], nil)
+    harness.trim_conversation_window!
+
+    assert_equal 1, harness.conversation_history.size
+    assert_includes harness.conversation_history.first[:content], "<compacted_summary"
+  end
+
   def test_shell_window_trims_to_model_budget
     temp_dir = Dir.mktmpdir("rubik_window")
     temp_home = Dir.mktmpdir("rubik_window_home")
@@ -173,7 +189,10 @@ class TestTurnWindowBudget < Minitest::Test
     router.define_singleton_method(:subagent_notices_mutex) { mutex }
     harness.notice_router = router
 
-    turn_history = [{ role: "tool", content: "tool output" }]
+    turn_history = [
+      { role: "assistant", tool_calls: [{ tool: "read_file" }] },
+      { role: "tool", content: "tool output" }
+    ]
     assert_equal true, harness.merge_turn_tool_history!(turn_history)
     assert_operator lock_calls, :>=, 2, "merge_turn_tool_history! and trim_conversation_window! must both synchronize"
     assert_equal "tool", harness.conversation_history.last[:role]

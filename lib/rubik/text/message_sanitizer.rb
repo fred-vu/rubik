@@ -17,10 +17,9 @@ module Rubik
     # join); an assistant message carrying tool_calls always starts a new
     # unit (pairs with following role:"tool" results); role:"tool" messages
     # are never merged (each carries its own tool_call_id, emitted 1:1).
-    # Duplicate pairing repair: a tool_call_id already producing a tool row
-    # (or sitting in an assistant tool_calls list) is dropped on second
-    # sighting — strict gateways reject duplicate function_call_outputs.
-    # First occurrence wins; repair runs on every normalize pass.
+    # Each surviving call accepts one result in its own block. The first
+    # claim on an explicit id wins across the history. Unmatched results
+    # are dropped before they reach strict provider APIs.
     module MessageSanitizer
       # Issue #634: a rejected message used to be logged with msg.inspect,
       # dumping full prompts and tool arguments into debug logs. Only a short
@@ -32,7 +31,8 @@ module Rubik
       def normalize(messages)
         merged = []
         run_acc = nil
-        seen_output_ids = {}
+        pending_ids = {}
+        active_assistant = nil
         seen_call_ids = {}
         MessageShapes.history_rows(messages).each do |msg|
           unless ConversationRows.row?(msg)
@@ -41,18 +41,12 @@ module Rubik
           end
 
           role = ConversationRows.role_of(msg)
-          # Duplicate pairing repair (see module docs): a second tool row
-          # for an already-answered call_id would reach the wire as a
-          # duplicate function_call_output and 400 the whole request.
+          # A non-tool row ends the active block even if deduplication
+          # removes that row. Only surviving calls can accept results.
           if role == "tool"
-            # Per-spelling fallthrough in formatter order (tool_call_id ->
-            # call_id -> id): dual-twin rows (blank symbol spelling shadowing
-            # a real string twin) and id-only rows must dedupe on the id the
-            # formatters resolve downstream.
-            output_id = Rubik::ToolCallId.present(msg[:tool_call_id]) || Rubik::ToolCallId.present(msg["tool_call_id"]) ||
-                        Rubik::ToolCallId.present(msg[:call_id]) || Rubik::ToolCallId.present(msg["call_id"]) ||
-                        Rubik::ToolCallId.present(msg[:id]) || Rubik::ToolCallId.present(msg["id"])
-            next if seen_output?(seen_output_ids, output_id)
+            next unless consume_call!(pending_ids, extract_call_id(msg), active_assistant, seen_call_ids)
+          else
+            pending_ids.clear
           end
 
           # A repeated tool_calls entry (same id twice in one list, or the
@@ -73,22 +67,37 @@ module Rubik
             finalize_run!(prev, run_acc) if run_acc
             run_acc = nil
             merged << msg.dup
+            if role == "assistant" && extract_tool_calls(msg)
+              active_assistant = merged.last
+              extract_tool_calls(msg).each_with_index { |call, index| pending_ids[index] = extract_call_id(call) }
+            end
           end
         end
         finalize_run!(merged.last, run_acc) if run_acc
         merged
       end
 
-      # Records + reports whether +id+ already produced a tool row. Nil/empty
-      # ids never dedupe: a result without an id cannot be a duplicate of
-      # another, and dropping it would silently lose a tool outcome.
-      def seen_output?(seen, id)
-        key = Rubik::ToolCallId.present(id)
-        return false if key.nil?
-        return true if seen.key?(key)
+      # Explicit results may arrive out of order. Legacy results without an
+      # id consume the first unanswered call, matching the formatter FIFO.
+      def consume_call!(pending_ids, id, assistant, seen_call_ids)
+        return false if pending_ids.empty?
 
-        seen[key] = true
-        false
+        index = id ? pending_ids.key(id) : pending_ids.each_key.first
+        if id && !index
+          # A legacy call can lack an id even when its result supplies one.
+          # Copy the call so both sides use that id without mutating history.
+          index = pending_ids.key(nil)
+          return false unless index && !seen_call_ids.key?(id)
+
+          key = ConversationRows.resolve_key(assistant, :tool_calls)
+          calls = assistant[key].dup
+          calls[index] = calls[index].merge(tool_call_id: id)
+          assistant[key] = calls
+          seen_call_ids[id] = true
+        end
+
+        pending_ids.delete(index)
+        true
       end
 
       # Returns a shallow copy of +msg+ without tool_calls entries whose id

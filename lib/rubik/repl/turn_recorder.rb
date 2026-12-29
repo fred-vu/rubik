@@ -183,17 +183,23 @@ module Rubik
         return false if turn_history.nil? || turn_history.empty?
         return false unless Rubik::Config.get(@config, "context.merge_turn_tool_history", true)
 
-        # Yalnızca tool sonucu taşıyan mesajları filtrele; en SON max_entries
-        # adımı al — bir sonraki turn'ün ihtiyacı olan, turn'in güncel arazi
-        # durumudur (hangi edit'ler tuttu, son hatalar), turn'in başı değil.
-        tool_msgs = turn_history.select do |m|
-          role = m[:role] || m["role"]
-          # Issue #967/#969: junk-only ([42]), empty, scalar, and
-          # malformed-inside ([{}]) tool_calls carry no calls — route the
-          # presence check through the history predicate every other
-          # consumer uses instead of raw truthiness ([] is truthy).
-          role == "tool" || !Rubik::Text::MessageShapes.history_tool_calls(m[:tool_calls] || m["tool_calls"]).empty?
-        end.last(max_entries)
+        # Keep the newest complete steps. Cutting a parallel step between its
+        # assistant row and results would leave orphan tools on the next turn.
+        units = Rubik::Prompt::ContextCompactor.group_atomic_units(turn_history)
+        selected = []
+        remaining = max_entries
+        units.reverse_each do |unit|
+          next if unit.size == 1
+
+          assistant = unit.first
+          calls = Rubik::Text::MessageShapes.history_tool_calls(assistant[:tool_calls] || assistant["tool_calls"])
+          next unless calls.size == unit.size - 1
+          break if unit.size > remaining
+
+          selected << unit
+          remaining -= unit.size
+        end
+        tool_msgs = selected.reverse.flatten(1)
         return false if tool_msgs.empty?
 
         with_conversation_history_lock { @conversation_history.concat(tool_msgs) }

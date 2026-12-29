@@ -114,12 +114,16 @@ class TestTurnErrorResume < Minitest::Test
   end
 
   def test_resumed_turn_does_not_duplicate_failed_turn_tool_history
-    shared_history = [{ role: "tool", tool_name: "read_file", content: "FILE_CONTENT_A" }]
+    shared_history = [
+      { role: "assistant", tool_calls: [{ tool: "read_file" }] },
+      { role: "tool", tool_name: "read_file", content: "FILE_CONTENT_A" }
+    ]
     loop_obj = fake_loop(step_count: 2, max_steps: 10)
     loop_obj.define_singleton_method(:history) { shared_history }
     loop_obj.define_singleton_method(:resume_turn!) do |reason: nil, on_step: nil|
       _ = reason
       _ = on_step
+      shared_history << { role: "assistant", tool_calls: [{ tool: "grep" }] }
       shared_history << { role: "tool", tool_name: "grep", content: "GREP_CONTENT_B" }
       { ok: true, output: "done", steps: 3, tokens: { input: 1, output: 1 }, streamed: false, loop_instance: loop_obj }
     end
@@ -166,7 +170,9 @@ class TestTurnErrorResume < Minitest::Test
     obj.define_singleton_method(:resume_calls) { calls }
     obj.define_singleton_method(:step_count) { step_count }
     obj.define_singleton_method(:max_steps) { max_steps }
-    obj.define_singleton_method(:history) { [{ role: "tool", tool_name: "t1", content: "x" }] }
+    obj.define_singleton_method(:history) do
+      [{ role: "assistant", tool_calls: [{ tool: "t1" }] }, { role: "tool", tool_name: "t1", content: "x" }]
+    end
     obj.define_singleton_method(:activity) { Rubik::Orchestrator::ActivityLog.new }
     obj.define_singleton_method(:buffer_manager) { nil }
     obj
