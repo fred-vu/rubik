@@ -282,6 +282,37 @@ class TestInputExecutionPhases < Minitest::Test
     refute_includes @output.string, "already streamed"
   end
 
+  def test_start_free_text_turn_posts_prompt_received_without_blocking_on_busy_dispatcher
+    bus = Rubik::EventBus.new
+    entered = Thread::Queue.new
+    release = Thread::Queue.new
+    received = []
+    bus.subscribe(:blocker) do
+      entered.push(true)
+      release.pop
+    end
+    bus.subscribe(:prompt_received) { |payload| received << payload }
+    @shell.instance_variable_set(:@event_bus, bus)
+
+    bus.post(:blocker)
+    assert entered.pop(timeout: 2.0), "dispatcher worker must enter blocker before arming turn"
+
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    task = @shell.start_free_text_turn!("hello while busy")
+    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+
+    assert_instance_of Rubik::Orchestrator::TaskCancellation, task
+    assert_operator elapsed, :<, 1.0, "start_free_text_turn! must post :prompt_received without waiting on sync_drain(2.0)"
+    assert_empty received, ":prompt_received stays queued while dispatcher worker is busy"
+
+    release.push(true)
+    assert bus.drain!(2.0), "dispatcher must drain queued :prompt_received once unblocked"
+    assert_equal(["hello while busy"], received.map { |p| p[:prompt] })
+  ensure
+    release&.push(true)
+    bus&.stop
+  end
+
   def test_route_failure_aborts_turn_and_records_failed_turn
     @shell.instance_variable_set(:@router,
                                  Object.new.tap do |r|

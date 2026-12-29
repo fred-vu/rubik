@@ -264,7 +264,7 @@ module Rubik
         # turn itself drains first, so this clear is a no-op for it.
         clear_pending_wake_notices!
         @recorder&.record_user_turn(text) unless @replaying
-        @event_bus.emit(:prompt_received, prompt: text)
+        @event_bus.post(:prompt_received, prompt: text)
         task
       end
 
