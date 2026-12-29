@@ -13,6 +13,11 @@ require "rubik/runtime/manager"
 require "rubik/repl/lifecycle"
 
 class TestLLMAndAdapterHardening < Minitest::Test
+  def setup
+    # Other test classes in the same worker share the global pool.
+    Rubik::LLM::ConnectionPool.close_all
+  end
+
   def teardown
     Rubik::LLM::ConnectionPool.close_all
   end
