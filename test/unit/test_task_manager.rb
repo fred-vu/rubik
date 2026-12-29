@@ -410,6 +410,30 @@ class TestTaskManager < Minitest::Test
                  "Failed spawn must roll back the child context (cascade inverse pruned)"
   end
 
+  def test_start_refuses_missing_chdir_before_popen3_and_rolls_back_scope
+    missing_dir = File.join(Dir.tmpdir, "rubik_missing_task_chdir_#{Process.pid}_#{object_id}")
+    refute File.directory?(missing_dir)
+    baseline = @context.disposable_count
+    called = false
+    boom = lambda do |*, **|
+      called = true
+      raise "popen3 must not be reached"
+    end
+
+    Rubik::Log.stub(:error, ->(*_args) {}) do
+      Open3.stub(:popen3, boom) do
+        error = assert_raises(Rubik::Platform::SpawnError) do
+          @task_manager.start('ruby -e "exit 0"', chdir: missing_dir, ctx: @context)
+        end
+        assert_includes error.message, "working directory does not exist"
+      end
+    end
+
+    refute called, "Open3.popen3 must be gated behind validate_chdir!"
+    assert_empty @task_manager.list
+    assert_equal baseline, @context.disposable_count
+  end
+
   def test_assembly_failure_kills_process_and_rolls_back_scope
     init = Rubik::Kernel::Init.new
     manager = Rubik::Runtime::TaskManager.new(guard: @guard, context: @context, init: init)

@@ -506,6 +506,73 @@ class TestGitInfo < Minitest::Test
     end
   end
 
+  def test_default_gh_runner_guards_missing_chdir_before_capture3
+    missing_dir = File.join(@temp_dir, "no-such-gh-dir")
+    git_info = Rubik::GitInfo.new(root_dir: missing_dir)
+    called = false
+    boom = lambda do |*, **|
+      called = true
+      raise "capture3 must not be reached"
+    end
+
+    Rubik::Log.stub(:error, ->(*_args) {}) do
+      Open3.stub(:capture3, boom) do
+        out, code, err = git_info.send(:default_gh_runner, ["pr", "view", "x"])
+        assert_equal "", out
+        assert_equal 127, code
+        assert_includes err, "working directory does not exist"
+        refute_includes err, "gh runner raised"
+      end
+    end
+
+    refute called, "Open3.capture3 must be gated behind validate_chdir!"
+  end
+
+  def test_default_gh_runner_maps_spawn_error_from_validate_binary_to_exit127
+    git_info = Rubik::GitInfo.new(root_dir: @temp_dir)
+    called = false
+    boom = lambda do |*, **|
+      called = true
+      raise "capture3 must not be reached"
+    end
+
+    validate_stub = lambda do |_binary, context:|
+      raise Rubik::Platform::SpawnError, "#{context} executable no longer exists: /gone/gh"
+    end
+
+    Rubik::Platform::Spawn.stub(:validate_binary!, validate_stub) do
+      Open3.stub(:capture3, boom) do
+        out, code, err = git_info.send(:default_gh_runner, ["pr", "view", "x"])
+        assert_equal "", out
+        assert_equal 127, code
+        assert_includes err, "no longer exists"
+        refute_includes err, "gh runner raised"
+      end
+    end
+
+    refute called, "Open3.capture3 must be gated behind validate_binary!"
+  end
+
+  def test_default_runner_guards_missing_chdir_before_capture3
+    missing_dir = File.join(@temp_dir, "no-such-git-dir")
+    git_info = Rubik::GitInfo.new(root_dir: missing_dir)
+    called = false
+    boom = lambda do |*, **|
+      called = true
+      raise "capture3 must not be reached"
+    end
+
+    Rubik::Log.stub(:error, ->(*_args) {}) do
+      Open3.stub(:capture3, boom) do
+        out, code = git_info.send(:default_runner, ["status"])
+        assert_equal "", out
+        assert_equal 1, code
+      end
+    end
+
+    refute called, "Open3.capture3 must be gated behind validate_chdir!"
+  end
+
   def test_default_runner_prevents_command_injection
     canary_file = File.join(@temp_dir, "canary_injected.txt")
     refute File.exist?(canary_file)

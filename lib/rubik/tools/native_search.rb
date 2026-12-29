@@ -187,9 +187,12 @@ module Rubik
             return true
           end
 
+          Rubik::Platform::Spawn.validate_chdir!(root_dir, context: "ripgrep search")
+          prepared_argv = Rubik::Platform::Spawn.prepare_argv(argv)
+          Rubik::Platform::Spawn.validate_binary!(prepared_argv.first, context: "ripgrep search")
           cap_reached = false
           eof_reached = false
-          Open3.popen2(*argv, chdir: root_dir, err: File::NULL) do |stdin, stdout, waiter|
+          Open3.popen2(*prepared_argv, chdir: root_dir, err: File::NULL) do |stdin, stdout, waiter|
             pid_identity = Rubik::Platform.process_identity(waiter.pid)
             stdin.close
             begin

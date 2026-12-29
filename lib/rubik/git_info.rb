@@ -3,6 +3,7 @@
 require "open3"
 require "shellwords"
 require "json"
+require_relative "platform"
 require_relative "redactor"
 
 module Rubik
@@ -221,7 +222,10 @@ module Rubik
 
     def default_runner(cmd)
       args = cmd.is_a?(Array) ? cmd : Shellwords.split(cmd.to_s)
-      out, _err, status = Open3.capture3("git", "-C", @root_dir, *args)
+      Rubik::Platform::Spawn.validate_chdir!(@root_dir, context: "git")
+      argv = Rubik::Platform::Spawn.prepare_argv(["git", "-C", @root_dir, *args])
+      Rubik::Platform::Spawn.validate_binary!(argv.first, context: "git")
+      out, _err, status = Open3.capture3(*argv)
       [out, status.exitstatus || 1]
     rescue StandardError
       ["", 1]
@@ -230,11 +234,14 @@ module Rubik
     # Returns [stdout, exit_code, stderr]. stderr is part of the contract
     # because it is the ONLY channel gh uses for failure diagnostics.
     def default_gh_runner(args)
-      out, err, status = Open3.capture3("gh", *args, chdir: @root_dir)
+      Rubik::Platform::Spawn.validate_chdir!(@root_dir, context: "gh")
+      argv = Rubik::Platform::Spawn.prepare_argv(["gh", *args])
+      Rubik::Platform::Spawn.validate_binary!(argv.first, context: "gh")
+      out, err, status = Open3.capture3(*argv, chdir: @root_dir)
       [out.to_s, status.exitstatus || 1, err.to_s]
-    rescue SystemCallError => e
-      # Errno::ENOENT and friends: gh genuinely could not be spawned, so
-      # exit 127 ("command not found") is the truth here.
+    rescue SystemCallError, Rubik::Platform::SpawnError => e
+      # Errno::ENOENT, missing chdir, or vanished binary: gh genuinely could
+      # not be spawned, so exit 127 ("command not found") is the truth here.
       ["", 127, e.message]
     rescue StandardError => e
       # Any other failure (incl. NoMethodError/TypeError from a bad status

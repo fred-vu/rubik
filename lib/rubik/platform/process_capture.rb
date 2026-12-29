@@ -32,7 +32,7 @@ module Rubik
       # stdout/stderr drain (prevents the OS pipe buffer from filling and
       # deadlocking the child), signal exit status mapping, and automatic
       # process-tree termination on timeout.
-      def popen_capture(*, timeout: 15, chdir: Dir.pwd, timeout_message: nil, error_message: nil, on_io_error: nil)
+      def popen_capture(*args, timeout: 15, chdir: Dir.pwd, timeout_message: nil, error_message: nil, on_io_error: nil)
         on_io_error ||= DEFAULT_ON_IO_ERROR
         start_time = Time.now
         deadline = monotonic_now + timeout.to_f
@@ -48,9 +48,10 @@ module Rubik
           # Open3 never validates chdir:, so a missing directory would surface
           # as a bare Errno::ENOENT that reads like a missing binary (#1307).
           Spawn.validate_chdir!(chdir, context: "capture command")
+          spawn_args = prepare_capture_args(args)
           spawn_opts = { chdir: chdir }
           spawn_opts[:pgroup] = true unless windows?
-          Open3.popen3(*, **spawn_opts) do |stdin, stdout, stderr, wait_thr|
+          Open3.popen3(*spawn_args, **spawn_opts) do |stdin, stdout, stderr, wait_thr|
             pid = wait_thr.pid if wait_thr.respond_to?(:pid)
             child_identity = process_identity(pid)
             watchdog = spawn_deadline_watchdog(pid, timeout, child_identity, deadline_hit)
@@ -68,6 +69,11 @@ module Rubik
           exit_code = 124
         rescue Errno::ENOENT => e
           stderr_str = "Binary not found: #{e.message}"
+          exit_code = 127
+        rescue SpawnError => e
+          # Preserve 127 semantics for missing chdir / vanished executable
+          # raised by Platform::Spawn before Open3 is invoked (#1310).
+          stderr_str = e.message
           exit_code = 127
         rescue StandardError => e
           msg_prefix = error_message ? "#{error_message}: " : "Execution error: "
@@ -109,6 +115,27 @@ module Rubik
       end
 
       private
+
+      def prepare_capture_args(args)
+        env = args.first.is_a?(Hash) ? [args.first] : []
+        cmd = env.empty? ? args : args.drop(1)
+        opts = cmd.size >= 2 && cmd.last.is_a?(Hash) ? [cmd.last] : []
+        cmd = cmd[0...-1] unless opts.empty?
+
+        if cmd.first.is_a?(Array) && cmd.first.size == 2
+          exe = Spawn.normalize_binary(cmd.first[0].to_s)
+          Spawn.validate_binary!(exe, context: "capture command")
+          return env + [[exe, cmd.first[1]], *cmd.drop(1)] + opts
+        end
+
+        # Only normalize/validate shell-free array invocations (2+ elements).
+        # Single-string commands may be shell strings containing flags or redirections.
+        return args unless cmd.size >= 2
+
+        prepared = Spawn.prepare_argv(cmd)
+        Spawn.validate_binary!(prepared.first, context: "capture command")
+        env + prepared + opts
+      end
 
       def spawn_deadline_watchdog(pid, timeout, child_identity, deadline_hit)
         Thread.new(pid, timeout.to_f, child_identity) do |w_pid, w_deadline, w_identity|

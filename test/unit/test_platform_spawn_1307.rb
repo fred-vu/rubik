@@ -237,4 +237,157 @@ class TestPlatformSpawn1307 < Minitest::Test
 
     assert_includes logged.first[1], "spawn failed: Errno::ENOTDIR"
   end
+
+  # --- Issue #1310: remaining spawn sites -----------------------------------
+
+  def test_repair_probe_refuses_missing_chdir_before_spawn
+    ctx = Rubik::Runtime::Context.new
+    probe = Rubik::LSP::RepairProbe.new(root_dir: File.join(@tmp, "missing-probe-dir"))
+    called = false
+    boom = lambda do |*, **|
+      called = true
+      raise "Process.spawn must not be reached"
+    end
+
+    Rubik::Log.stub(:error, NOOP) do
+      Process.stub(:spawn, boom) do
+        error = assert_raises(Rubik::Platform::SpawnError) do
+          probe.send(:run_probe_process, [RbConfig.ruby], ["--version"], RbConfig.ruby, ctx)
+        end
+        assert_includes error.message, "working directory does not exist"
+      end
+    end
+
+    refute called, "Process.spawn must be gated behind validate_chdir!"
+  ensure
+    ctx&.dispose
+  end
+
+  def test_repair_probe_refuses_vanished_binary_before_spawn
+    ctx = Rubik::Runtime::Context.new
+    probe = Rubik::LSP::RepairProbe.new(root_dir: @tmp)
+    gone = File.join(@tmp, "gone-probe-bin")
+    called = false
+    boom = lambda do |*, **|
+      called = true
+      raise "Process.spawn must not be reached"
+    end
+
+    Rubik::Log.stub(:error, NOOP) do
+      Process.stub(:spawn, boom) do
+        error = assert_raises(Rubik::Platform::SpawnError) do
+          probe.send(:run_probe_process, [gone], ["--help"], gone, ctx)
+        end
+        assert_includes error.message, "no longer exists"
+      end
+    end
+
+    refute called, "Process.spawn must be gated behind validate_binary!"
+  ensure
+    ctx&.dispose
+  end
+
+  def test_popen_capture_preserves_exit_127_for_missing_chdir
+    missing_dir = File.join(@tmp, "missing-capture-dir")
+    called = false
+    boom = lambda do |*, **|
+      called = true
+      raise "popen3 must not be reached"
+    end
+    result = nil
+
+    Rubik::Log.stub(:error, NOOP) do
+      Open3.stub(:popen3, boom) do
+        result = Rubik::Platform.popen_capture(RbConfig.ruby, "--version", chdir: missing_dir)
+      end
+    end
+
+    refute called, "Open3.popen3 must be gated behind validate_chdir!"
+    refute result[:ok]
+    assert_equal 127, result[:exit_code]
+    assert_includes result[:stderr], "working directory does not exist"
+  end
+
+  def test_popen_capture_preserves_exit_127_for_vanished_binary
+    gone = File.join(@tmp, "gone-capture-bin")
+    called = false
+    boom = lambda do |*, **|
+      called = true
+      raise "popen3 must not be reached"
+    end
+    result = nil
+
+    Rubik::Log.stub(:error, NOOP) do
+      Open3.stub(:popen3, boom) do
+        result = Rubik::Platform.popen_capture(gone, "--version", chdir: @tmp)
+      end
+    end
+
+    refute called, "Open3.popen3 must be gated behind validate_binary!"
+    refute result[:ok]
+    assert_equal 127, result[:exit_code]
+    assert_includes result[:stderr], "no longer exists"
+  end
+
+  def test_popen_capture_validates_binary_with_env_hash_prefix
+    gone = File.join(@tmp, "gone-env-capture-bin")
+    result = nil
+
+    Rubik::Log.stub(:error, NOOP) do
+      result = Rubik::Platform.popen_capture({ "FOO" => "1" }, gone, "--version", chdir: @tmp)
+    end
+
+    refute result[:ok]
+    assert_equal 127, result[:exit_code]
+    assert_includes result[:stderr], "no longer exists"
+  end
+
+  def test_popen_capture_does_not_reject_shell_string_command
+    result = Rubik::Platform.popen_capture("#{RbConfig.ruby} -e 'puts 42'", chdir: @tmp)
+    assert result[:ok], "single shell-string commands must bypass validate_binary!: #{result[:stderr]}"
+    assert_equal "42", result[:stdout].strip
+  end
+
+  def test_popen_capture_preserves_trailing_options_hash
+    opts = { close_others: true }
+    captured = nil
+    fake_popen3 = lambda do |*spawn_args, **_spawn_opts|
+      captured = spawn_args
+      raise Errno::ENOENT, "stubbed stop"
+    end
+
+    Open3.stub(:popen3, fake_popen3) do
+      Rubik::Platform.popen_capture(RbConfig.ruby, "--version", opts, chdir: @tmp)
+    end
+
+    assert_kind_of Hash, captured.last, "trailing options Hash must not be stringified by prepare_argv"
+    assert_equal opts, captured.last
+    assert_equal "--version", captured[-2]
+  end
+
+  def test_popen_capture_validates_exe_argv0_tuple_and_preserves_argv0
+    gone = File.join(@tmp, "gone-tuple-bin")
+    called = false
+    boom = lambda do |*, **|
+      called = true
+      raise "popen3 must not be reached"
+    end
+    result = nil
+
+    Rubik::Log.stub(:error, NOOP) do
+      Open3.stub(:popen3, boom) do
+        result = Rubik::Platform.popen_capture([gone, "custom-argv0"], "--version", chdir: @tmp)
+      end
+    end
+
+    refute called, "Open3.popen3 must be gated behind validate_binary! for [exe, argv0] tuples"
+    refute result[:ok]
+    assert_equal 127, result[:exit_code]
+    assert_includes result[:stderr], "no longer exists"
+
+    prepared = Rubik::Platform.send(:prepare_capture_args, [[RbConfig.ruby, "custom-argv0"], "--version", { close_others: true }])
+    assert_equal [Rubik::Platform::Spawn.normalize_binary(RbConfig.ruby), "custom-argv0"], prepared[0]
+    assert_equal "--version", prepared[1]
+    assert_equal({ close_others: true }, prepared[2])
+  end
 end

@@ -100,12 +100,15 @@ module Rubik
       # inverse and the polling loop share the reaped flag, so the process is
       # killed and reaped exactly once whichever side wins the race.
       def run_probe_process(argv, probe_args, proposed_cmd, sub_ctx)
+        Rubik::Platform::Spawn.validate_chdir!(@root_dir, context: "repair probe")
         argv.concat(probe_args)
+        prepared_argv = Rubik::Platform::Spawn.prepare_argv(argv)
+        Rubik::Platform::Spawn.validate_binary!(prepared_argv.first, context: "repair probe")
         output = Tempfile.new("rubik-repair-probe")
         sub_ctx.on_dispose { output.close! }
         options = { chdir: @root_dir, in: File::NULL, out: output, err: output }
         options[:pgroup] = true unless Rubik::Platform.windows?
-        pid = Process.spawn(Rubik::Platform.credential_free_env, *argv, **options)
+        pid = Process.spawn(Rubik::Platform.credential_free_env, *prepared_argv, **options)
         pid_identity = Rubik::Platform.process_identity(pid)
         reaped = false
         sub_ctx.on_dispose do

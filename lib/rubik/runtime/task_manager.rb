@@ -256,6 +256,7 @@ module Rubik
       # per-task context (nothing was spawned, so there is no process to
       # kill) and re-raises the original error.
       def open_task_pipes(cmd_str, chdir, target_ctx, owned_scope: false)
+        Rubik::Platform::Spawn.validate_chdir!(chdir, context: "background task")
         stdin, stdout, stderr, wait_thr = Open3.popen3(Rubik::Platform.credential_free_env, cmd_str, chdir: chdir)
         [stdin, stdout, stderr, wait_thr]
       rescue StandardError => e

@@ -154,6 +154,42 @@ class TestNativeSearch < Minitest::Test
     assert_equal [42_424], killed_pids, "run_spawn must kill_tree in ensure when stream exits before EOF"
   end
 
+  def test_run_spawn_guards_missing_chdir_before_popen2
+    missing_dir = File.join(@temp_dir, "no-such-search-dir")
+    called = false
+    boom = lambda do |*, **|
+      called = true
+      raise "popen2 must not be reached"
+    end
+
+    Rubik::Log.stub(:error, ->(*_args) {}) do
+      Open3.stub(:popen2, boom) do
+        ok = Rubik::Tools::NativeSearch.send(:run_spawn, ["rg", "alpha", "."], root_dir: missing_dir, runner: nil) { |_l| false }
+        assert_equal false, ok
+      end
+    end
+
+    refute called, "Open3.popen2 must be gated behind validate_chdir!"
+  end
+
+  def test_run_spawn_guards_vanished_binary_before_popen2
+    gone = File.join(@temp_dir, "missing-rg")
+    called = false
+    boom = lambda do |*, **|
+      called = true
+      raise "popen2 must not be reached"
+    end
+
+    Rubik::Log.stub(:error, ->(*_args) {}) do
+      Open3.stub(:popen2, boom) do
+        ok = Rubik::Tools::NativeSearch.send(:run_spawn, [gone, "alpha", "."], root_dir: @temp_dir, runner: nil) { |_l| false }
+        assert_equal false, ok
+      end
+    end
+
+    refute called, "Open3.popen2 must be gated behind validate_binary!"
+  end
+
   private
 
   def with_env(key, value)
