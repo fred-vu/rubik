@@ -45,6 +45,9 @@ module Rubik
         timed_out = false
 
         begin
+          # Open3 never validates chdir:, so a missing directory would surface
+          # as a bare Errno::ENOENT that reads like a missing binary (#1307).
+          Spawn.validate_chdir!(chdir, context: "capture command")
           spawn_opts = { chdir: chdir }
           spawn_opts[:pgroup] = true unless windows?
           Open3.popen3(*, **spawn_opts) do |stdin, stdout, stderr, wait_thr|

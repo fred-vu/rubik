@@ -105,8 +105,82 @@ class TestPromptGrace < Minitest::Test
   def test_reader_errors_restore_terminal_and_context
     broken = Rubik::REPL::PromptGrace.new(input: @input, output: @output, context: @ctx,
                                           reader: ->(_) { raise IOError, "broken" })
-    assert_raises(IOError) { broken.wait(1000) }
+    assert_equal :execute, broken.wait(1000)
     assert_clean
+  end
+
+  # Windows-only leak path: a stale console handle raises Errno::EBADF from the
+  # mode snapshot or raw! entry. The submitted line must still execute.
+  def test_stale_console_handle_on_mode_read_still_executes
+    stale = StaleConsole.new(fail_on: :console_mode)
+    assert_equal :execute, stale_gate(stale).wait(1000)
+    assert_equal 0, @ctx.disposable_count
+  end
+
+  def test_stale_console_handle_on_raw_bang_still_executes_and_restores_mode
+    stale = StaleConsole.new(fail_on: :raw!)
+    assert_equal :execute, stale_gate(stale).wait(1000)
+    assert_equal :cooked, stale.console_mode
+    assert_equal 0, @ctx.disposable_count
+  end
+
+  def test_stale_console_handle_during_dispose_is_swallowed
+    stale = StaleConsole.new(fail_on: :restore)
+    assert_equal :execute, stale_gate(stale).wait(1000)
+    assert_equal 0, @ctx.disposable_count
+  end
+
+  def test_dispose_exception_is_logged_once_and_swallowed
+    Rubik::Log.reset_warn_once!
+    failing_scope = @ctx.extend
+    failing_scope.define_singleton_method(:dispose) { raise Errno::EBADF, "Bad file descriptor" }
+    warned = []
+    @ctx.stub(:extend, failing_scope) do
+      Rubik::Log.stub(:warn, ->(subsystem, message) { warned << [subsystem, message] }) do
+        assert_equal :execute, gate.wait(1000)
+      end
+    end
+
+    assert_equal 1, warned.size
+    assert_includes warned.first.last, "Errno::EBADF"
+  ensure
+    Rubik::Log.reset_warn_once!
+  end
+
+  # The grace window must expire on its own: a frozen clock plus a nil reader
+  # would spin forever, so the clock advances past the deadline.
+  def stale_gate(stale)
+    Rubik::REPL::PromptGrace.new(input: stale, output: @output, context: @ctx,
+                                 clock: -> { @now += 1.0 }, reader: ->(_) {})
+  end
+
+  # Console double whose handle is stale on one specific call.
+  class StaleConsole
+    def initialize(fail_on:)
+      @fail_on = fail_on
+      @console_mode = :cooked
+    end
+
+    def console_mode
+      raise Errno::EBADF, "Bad file descriptor" if @fail_on == :console_mode
+
+      @console_mode
+    end
+
+    def console_mode=(mode)
+      raise Errno::EBADF, "Bad file descriptor" if @fail_on == :restore
+
+      @console_mode = mode
+    end
+
+    def raw!
+      raise Errno::EBADF, "Bad file descriptor" if @fail_on == :raw!
+
+      @console_mode = :raw
+    end
+
+    def nread = 0
+    def iflush = nil
   end
 
   def test_interrupt_restores_terminal

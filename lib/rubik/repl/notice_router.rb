@@ -8,6 +8,7 @@ require_relative "../redactor"
 require_relative "../subagent_contract/notices"
 require_relative "../text/conversation_rows"
 require_relative "pending_notice_queue"
+require_relative "console_io_errors"
 
 module Rubik
   module REPL
@@ -46,7 +47,7 @@ module Rubik
         if terminal_guard
           terminal_guard.print_safe_notice(line)
         else
-          output&.puts line
+          ConsoleIoErrors.notice_write(:safe_notice_output) { output&.puts line }
         end
       end
 
@@ -185,7 +186,7 @@ module Rubik
         if host_terminal_guard
           host_terminal_guard.print_safe_notice(line)
         else
-          output.puts "\n#{line}"
+          ConsoleIoErrors.notice_write(:subagent_notice_output) { output.puts "\n#{line}" }
         end
         # Wakeloop fix 2026-10-09: an event landing inside an AUTONOMOUS
         # turn's idle-path windows (before @active_loop is set, or in the
@@ -290,8 +291,10 @@ module Rubik
         if host_terminal_guard
           notices.each { |m| host_terminal_guard.print_safe_notice(m) }
         else
-          output.puts ""
-          notices.each { |m| output.puts m }
+          ConsoleIoErrors.notice_write(:subagent_notice_output) do
+            output.puts ""
+            notices.each { |m| output.puts m }
+          end
         end
       end
 

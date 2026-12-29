@@ -12,14 +12,10 @@ require_relative "platform/process"
 require_relative "platform/filesystem"
 require_relative "platform/sanitize"
 require_relative "platform/io_drain"
+require_relative "platform/spawn"
 
 module Rubik
   module Platform
-    # Common constants shared across sub-modules
-    WINDOWS_SHELL_BUILTINS = [
-      "echo", "dir", "cd", "cls", "set", "type", "copy", "move", "del", "md", "rd", "exit", "rem", "ver", "vol"
-    ].freeze
-
     # Credential-shaped names are unset for child processes (issue #1007).
     # Joined segments keep their own flags; benign names are not scrubbed.
     CREDENTIAL_SUFFIX_PATTERN = Regexp.union(

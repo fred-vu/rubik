@@ -103,12 +103,18 @@ class TestPlatform < Minitest::Test
     assert_nil Rubik::Platform.which("   ")
   end
 
-  def test_which_windows_builtins
-    return unless Rubik::Platform.windows?
+  # Issue #1307: shell builtins (echo/dir/cls) exist only inside cmd.exe, so a
+  # shell-free spawn can never start them. which() must resolve a real file on
+  # PATH (like the git-bash echo.exe) or nil — never the bare builtin name.
+  def test_which_does_not_bless_windows_shell_builtins
+    ["echo", "dir", "cls"].each do |builtin|
+      Rubik::Platform.stub(:windows?, true) do
+        resolved = Rubik::Platform.which(builtin)
+        next if resolved.nil?
 
-    assert_equal "echo", Rubik::Platform.which("echo")
-    assert_equal "dir", Rubik::Platform.which("dir")
-    assert_equal "cls", Rubik::Platform.which("cls")
+        assert_match(%r{[/\\]}, resolved, "which(#{builtin.inspect}) must not bless the bare cmd.exe builtin")
+      end
+    end
   end
 
   def test_to_file_uri_and_from_file_uri

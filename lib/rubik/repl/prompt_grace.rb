@@ -3,6 +3,7 @@
 require "io/console"
 require "io/wait"
 require_relative "../runtime/context"
+require_relative "console_io_errors"
 
 module Rubik
   module REPL
@@ -63,8 +64,19 @@ module Rubik
         end
       rescue Interrupt
         :cancel
+      rescue StandardError => e
+        # A stale Windows console handle (Errno::EBADF) must never escape the
+        # prompt: treat the grace window as expired so the line still runs.
+        raise unless ConsoleIoErrors.transient?(e)
+
+        ConsoleIoErrors.log_once(:prompt_grace_console, e)
+        :execute
       ensure
-        scope&.dispose
+        begin
+          scope&.dispose
+        rescue StandardError => e
+          ConsoleIoErrors.log_once(:prompt_grace_restore, e)
+        end
       end
 
       private

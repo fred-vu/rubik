@@ -11,21 +11,11 @@ require_relative "transport/message_writer"
 
 module Rubik
   module LSP
-    # JSON-RPC-over-stdio transport for LSP::Client (issue #470). Owns the
-    # generic plumbing that has nothing to do with the LSP protocol:
-    #
-    # * process spawn/teardown (Open3 popen3, stderr drain, kill tree),
-    # * the reader thread and its byte-exact Content-Length framing (ReadFramer),
-    # * the request/response correlation registry (Correlation) guarded by
-    #   @mutex + @cv,
-    # * thread-safe framed writes (MessageWriter) guarded by @write_mutex.
-    #
-    # Protocol concerns (the initialize handshake, document sync, diagnostics
-    # routing, server-request handling) stay in Client, which delegates the
-    # plumbing here and receives every non-response incoming message through
-    # the on_message callback. stop (shutdown) remains the exact inverse of
-    # start (spawn): every resource the transport opens is retracted in LIFO
-    # order, and a failing inverse never aborts the unwind.
+    # JSON-RPC-over-stdio transport for LSP::Client (issue #470): process
+    # spawn/teardown, the framed reader thread, the request/response
+    # correlation registry and thread-safe writes. Protocol concerns stay in
+    # Client. stop is the exact inverse of start: every resource is retracted
+    # in LIFO order and a failing inverse never aborts the unwind.
     class Transport
       class RequestError < Rubik::Error
         attr_reader :reason
@@ -75,6 +65,9 @@ module Rubik
       # drain. Returns true; all failures raise and are handled by the
       # caller's handshake rescue.
       def spawn(argv)
+        argv = Rubik::Platform::Spawn.prepare_argv(argv)
+        Rubik::Platform::Spawn.validate_chdir!(@root_dir, context: "LSP server")
+        Rubik::Platform::Spawn.validate_binary!(argv.first, context: "LSP server")
         @stdin, @stdout, @stderr, @wait_thr = Open3.popen3(sanitized_spawn_env, *argv, chdir: @root_dir)
         @server_identity = Rubik::Platform.process_identity(@wait_thr.pid)
         # Binary mode: LSP framing is byte-exact. Text-mode pipes on Windows
@@ -93,6 +86,16 @@ module Rubik
         # server itself mid-write; drain continuously, discard content.
         @stderr_drain = Rubik::Platform::IoDrain.start(@stderr)
         true
+      end
+
+      # Bounded tail of what the child itself wrote to stderr (issue #1307);
+      # survives #stop so the client's failure log can quote it.
+      def stderr_tail
+        @stderr_drain ? @stderr_drain.tail : []
+      end
+
+      def failure_summary(error)
+        Rubik::Platform::Spawn.failure_summary(error, stderr_tail)
       end
 
       # Called by Client after a successful initialize handshake; only then

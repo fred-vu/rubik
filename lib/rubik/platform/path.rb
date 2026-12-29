@@ -18,8 +18,9 @@ module Rubik
         cmd_str = cmd.to_s.strip.split.first
         return nil if cmd_str.nil? || cmd_str.empty?
 
-        # Windows shell builtins (e.g. echo, dir, cls)
-        return cmd_str if windows? && Rubik::Platform::WINDOWS_SHELL_BUILTINS.include?(cmd_str.downcase)
+        # Windows shell builtins (echo, dir, cls) are deliberately NOT blessed
+        # here: they exist only inside cmd.exe, so a shell-free spawn
+        # (Open3/CreateProcess) can never start them (issue #1307).
 
         # If full/relative path is provided
         if cmd_str.include?("/") || (windows? && cmd_str.include?("\\"))

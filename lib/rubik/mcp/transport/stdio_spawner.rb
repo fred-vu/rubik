@@ -48,8 +48,11 @@ module Rubik
           # inherits a foreign BUNDLE_GEMFILE/RUBYOPT. Explicitly configured
           # env: entries merge on top and win.
           begin
+            cmd_parts = Rubik::Platform::Spawn.prepare_argv(cmd_parts)
+            Rubik::Platform::Spawn.validate_binary!(cmd_parts.first, context: "MCP server")
+            Rubik::Platform::Spawn.validate_chdir!(@root_dir, context: "MCP server")
             stdin, stdout, stderr, wait_thr = Open3.popen3(spawn_env, *cmd_parts, chdir: @root_dir)
-          rescue SystemCallError => e
+          rescue SystemCallError, Rubik::Platform::SpawnError => e
             raise ConnectionError, "Failed to spawn MCP process '#{bin}': #{e.message}"
           end
 
