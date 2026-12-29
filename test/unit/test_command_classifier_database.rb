@@ -153,6 +153,21 @@ class TestCommandClassifierDatabase < Minitest::Test
     end
   end
 
+  def test_pwsh_shell_hint_case_insensitive_and_non_pwsh
+    ["PWSH", "PowerShell", :PWSH, :PowerShell].each do |shell_hint|
+      rm_def = @db.get("rm", shell: shell_hint)
+      assert rm_def, "expected PwshRules entry for rm with shell: #{shell_hint.inspect}"
+      assert_equal "Remove-Item", rm_def.command, "shell: #{shell_hint.inspect} should resolve rm via PwshRules"
+      assert @db.key?("rm", shell: shell_hint), "key? should return true for rm with shell: #{shell_hint.inspect}"
+    end
+
+    ["", "sh", "zsh"].each do |shell_hint|
+      rm_def = @db.get("rm", shell: shell_hint)
+      assert rm_def, "expected YAML entry for rm with shell: #{shell_hint.inspect}"
+      assert_equal "rm", rm_def.command, "shell: #{shell_hint.inspect} should preserve YAML precedence for rm"
+    end
+  end
+
   def test_key_keys_size_are_consistent
     assert @db.key?("git")
     refute @db.key?("definitely-not-a-command-xyz")

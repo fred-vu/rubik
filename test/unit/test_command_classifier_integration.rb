@@ -445,4 +445,19 @@ class TestCommandClassifierIntegration < Minitest::Test
 
     assert_equal [[:pwsh, "Get-ChildItem $env:TEMP"]], parsed
   end
+
+  # Issue #1316: end-to-end verification that every PowerShell shell hint
+  # spelling routes through both PwshRules in CommandDatabase and the
+  # PowerShell parser consistently.
+  def test_pwsh_shell_hints_classify_aliases_consistently_end_to_end
+    ["pwsh", "powershell", :pwsh, :powershell, "PWSH"].each do |shell_hint|
+      dangerous = Classifier.classify("rm -Recurse C:\\Windows", shell: shell_hint)
+      assert_equal :dangerous, dangerous.classification, "expected dangerous for shell: #{shell_hint.inspect}"
+      assert_equal :high, dangerous.risk, "expected high risk for shell: #{shell_hint.inspect}"
+
+      readonly = Classifier.classify("Get-ChildItem -Path C:\\Users", shell: shell_hint)
+      assert_equal :readonly, readonly.classification, "expected readonly for shell: #{shell_hint.inspect}"
+      assert_equal :low, readonly.risk, "expected low risk for shell: #{shell_hint.inspect}"
+    end
+  end
 end

@@ -384,6 +384,79 @@ class TestGuardClassifierFailClosed < Minitest::Test
     Rubik::AST::TreeSitterExtractor.clear_parsers!
   end
 
+  def test_security_parser_failure_does_not_poison_failed_parsers_while_polyglot_caches
+    skip "tree-sitter unavailable" unless Rubik::AST::TreeSitterExtractor.available?
+
+    real_parser = Rubik::AST::GrammarPack.method(:parser)
+    attempts = Hash.new(0)
+    flaky_parser = lambda do |lang|
+      attempts[lang] += 1
+      raise StandardError, "transient #{lang} failure" if attempts[lang] == 1
+
+      real_parser.call(lang)
+    end
+
+    Rubik::AST::TreeSitterExtractor.clear_parsers!
+    Rubik::AST::GrammarPack.stub(:parser, flaky_parser) do
+      # Security classifier lookups use cache_failure: false so @failed_parsers stays clean.
+      ["bash", "powershell"].each do |lang|
+        assert_nil Rubik::AST::TreeSitterExtractor.parser_for(lang, cache_failure: false)
+      end
+      failed = Rubik::AST::TreeSitterExtractor.instance_variable_get(:@failed_parsers)
+      refute failed.key?("bash"), "bash must not be negative-memoized"
+      refute failed.key?("powershell"), "powershell must not be negative-memoized"
+
+      # Polyglot default (cache_failure: true) still negative-memoizes within a batch.
+      assert_nil Rubik::AST::TreeSitterExtractor.parser_for("python")
+      assert_nil Rubik::AST::TreeSitterExtractor.parser_for("python")
+      assert_equal 1, attempts["python"], "polyglot failure must be memoized until retry_failed_parsers!"
+      assert failed.key?("python")
+
+      # Security parsers immediately retry and succeed without retry_failed_parsers!.
+      refute_nil Rubik::AST::TreeSitterExtractor.parser_for("bash", cache_failure: false)
+      refute_nil Rubik::AST::TreeSitterExtractor.parser_for("powershell", cache_failure: false)
+      assert_equal 2, attempts["bash"]
+      assert_equal 2, attempts["powershell"]
+    end
+  ensure
+    Rubik::AST::TreeSitterExtractor.clear_parsers!
+  end
+
+  def test_command_gate_recovers_after_transient_parser_failure
+    skip "tree-sitter unavailable" unless Rubik::AST::TreeSitterExtractor.available?
+
+    cases = [
+      ["bash", :rubik_ts_bash_parser, "echo hi"],
+      ["pwsh", :rubik_ts_pwsh_parser, "Get-ChildItem"]
+    ]
+    real_parser = Rubik::AST::GrammarPack.method(:parser)
+
+    cases.each do |shell_hint, thread_key, command|
+      Rubik::AST::TreeSitterExtractor.clear_parsers!
+      with_thread_parser_cleared(thread_key) do
+        attempts = 0
+        flaky_parser = lambda do |requested_lang|
+          attempts += 1
+          raise StandardError, "transient failure" if attempts == 1
+
+          real_parser.call(requested_lang)
+        end
+
+        Rubik::AST::GrammarPack.stub(:parser, flaky_parser) do
+          error = assert_raises(Rubik::Security::BlockedWriteError, shell_hint) do
+            @guard.verify_command_safety!(command, shell: shell_hint)
+          end
+          assert_equal :classifier_error, error.kind, shell_hint
+
+          assert @guard.verify_command_safety!(command, shell: shell_hint), shell_hint
+          assert_equal 2, attempts, shell_hint
+        end
+      end
+    end
+  ensure
+    Rubik::AST::TreeSitterExtractor.clear_parsers!
+  end
+
   private
 
   def with_thread_parser_cleared(key)
