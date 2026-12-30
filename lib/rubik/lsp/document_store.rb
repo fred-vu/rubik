@@ -29,20 +29,26 @@ module Rubik
     # diagnostics mutex. No call site may re-derive this order: document state
     # flows exclusively through this store.
     class DocumentStore
+      MAX_CLOSED_DOCUMENTS = 1024
+
       # Per-path pre-transition state. A nil field means "path absent before
       # the transition", so the restore deletes instead of writing.
       Snapshot = Struct.new(:version, :content, :state, :diagnostics, :closed)
 
-      def initialize(diagnostic_mutex, diagnostics_cv)
+      def initialize(diagnostic_mutex, diagnostics_cv, max_closed_documents: MAX_CLOSED_DOCUMENTS)
+        limit = Integer(max_closed_documents)
+        raise ArgumentError, "max_closed_documents must be non-negative" if limit.negative?
+
         @diagnostic_mutex = diagnostic_mutex
         @diagnostics_cv = diagnostics_cv
+        @max_closed_documents = limit
         @open_documents = {}
         @document_contents = {}
         @diagnostic_states = {}
         @diagnostics = {}
-        # Tombstones for documents that were opened and then closed. A late
-        # publishDiagnostics for one of these must not resurrect its errors
-        # into the system prompt (issue #697).
+        # Bounded FIFO/LRU tombstones for documents that were opened and then
+        # closed. A late publishDiagnostics for one of these must not resurrect
+        # its errors into the system prompt (issues #697, #1360).
         @closed_documents = {}
         @version_counter = 0
       end
@@ -74,6 +80,10 @@ module Rubik
         @closed_documents.key?(path)
       end
 
+      def closed_document_count
+        @diagnostic_mutex.synchronize { @closed_documents.size }
+      end
+
       # The version the server currently knows for an open document, nil
       # when the document is not open. Callers hold the document mutex.
       def version_for(path)
@@ -101,7 +111,7 @@ module Rubik
         @open_documents.delete(path)
         @document_contents.delete(path)
         @diagnostic_mutex.synchronize do
-          @closed_documents[path] = true
+          record_closed_document_unlocked(path)
           @diagnostic_states.delete(path)
           @diagnostics.delete(path)
         end
@@ -199,11 +209,23 @@ module Rubik
       def restore(path, before)
         restore_entry(@open_documents, path, before.version)
         restore_entry(@document_contents, path, before.content)
-        restore_entry(@closed_documents, path, before.closed)
         @diagnostic_mutex.synchronize do
+          if before.closed
+            record_closed_document_unlocked(path)
+          else
+            @closed_documents.delete(path)
+          end
           restore_entry(@diagnostic_states, path, before.state)
           restore_entry(@diagnostics, path, before.diagnostics)
         end
+      end
+
+      def record_closed_document_unlocked(path)
+        @closed_documents.delete(path)
+        return if @max_closed_documents <= 0
+
+        @closed_documents[path] = true
+        @closed_documents.shift while @closed_documents.size > @max_closed_documents
       end
 
       def restore_entry(hash, path, value)

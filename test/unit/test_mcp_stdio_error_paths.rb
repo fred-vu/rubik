@@ -286,4 +286,100 @@ class TestMcpStdioErrorPaths < Minitest::Test
     stdin_r&.close unless stdin_r&.closed?
     t&.close
   end
+
+  def test_repeated_close_cycles_with_hung_child_bound_live_reaper_threads
+    release = Queue.new
+    reaper = Rubik::MCP::Transport::StdioReaper.new(max_concurrent: 2, reaper_timeout: 2.0, close_join_timeout: 0.02)
+    t = Rubik::MCP::Transport::Stdio.new("noop", root_dir: @tmp, reaper: reaper)
+    warnings = []
+
+    Rubik::Platform.stub(:kill_tree, nil) do
+      Rubik::Log.stub(:warn, ->(sub, msg) { warnings << [sub, msg] }) do
+        6.times do |idx|
+          hung_waiter = Object.new
+          hung_waiter.define_singleton_method(:pid) { 90_000 + idx }
+          hung_waiter.define_singleton_method(:alive?) { true }
+          hung_waiter.define_singleton_method(:join) do |timeout = nil|
+            # First join in close uses 0.5s; return nil immediately there,
+            # then block inside the reaper thread until released.
+            if timeout && timeout >= 1.0
+              begin
+                release.pop(timeout: timeout)
+              rescue StandardError
+                nil
+              end
+            end
+            nil
+          end
+
+          t.instance_variable_set(:@running, true)
+          t.instance_variable_set(:@closed, false)
+          t.instance_variable_set(:@close_complete, false)
+          t.instance_variable_set(:@wait_thr, hung_waiter)
+          t.close
+
+          assert_operator t.active_reaper_count, :<=, 2, "live reaper threads must never exceed concurrency cap"
+        end
+
+        assert(warnings.any? { |sub, msg| sub == :mcp && msg.include?("reaper cap") },
+               "expected :mcp warning when reaper concurrency cap is reached, got #{warnings.inspect}")
+      ensure
+        6.times { release << :done }
+        reaper.drain(timeout: 0.2)
+      end
+    end
+  end
+
+  def test_close_waits_for_reaper_within_bounded_window_and_warns_for_hung_child
+    reaper = Rubik::MCP::Transport::StdioReaper.new(max_concurrent: 2, reaper_timeout: 0.05, close_join_timeout: 0.5)
+    t = Rubik::MCP::Transport::Stdio.new("noop", root_dir: @tmp, reaper: reaper)
+    hung_waiter = Object.new
+    hung_waiter.define_singleton_method(:pid) { 99_998 }
+    hung_waiter.define_singleton_method(:alive?) { true }
+    hung_waiter.define_singleton_method(:join) do |timeout = nil|
+      sleep(timeout) if timeout && timeout < 0.2
+      nil
+    end
+    t.instance_variable_set(:@running, true)
+    t.instance_variable_set(:@wait_thr, hung_waiter)
+
+    warnings = []
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    Rubik::Platform.stub(:kill_tree, nil) do
+      Rubik::Log.stub(:warn, ->(sub, msg) { warnings << [sub, msg] }) do
+        t.close
+      end
+    end
+    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+
+    assert_operator elapsed, :<, 1.0, "close must finish within bounded wait window"
+    assert_equal 0, t.active_reaper_count, "close must wait for its reaper thread within the bounded window"
+    assert(warnings.any? { |sub, msg| sub == :mcp && msg.include?("abandoned child process pid 99998 did not exit within reaper window") },
+           "expected abandoned child warning, got #{warnings.inspect}")
+  end
+
+  def test_ctx_dispose_closes_transport_and_drains_reapers
+    ctx = Rubik::Runtime::Context.new
+    reaper = Rubik::MCP::Transport::StdioReaper.new(max_concurrent: 2, reaper_timeout: 2.0, close_join_timeout: 0.02)
+    t = Rubik::MCP::Transport::Stdio.new("noop", root_dir: @tmp, ctx: ctx, reaper: reaper)
+    hung_waiter = Object.new
+    hung_waiter.define_singleton_method(:pid) { 99_996 }
+    hung_waiter.define_singleton_method(:alive?) { true }
+    hung_waiter.define_singleton_method(:join) do |timeout = nil|
+      sleep(timeout) if timeout && timeout >= 1.0
+      nil
+    end
+    t.instance_variable_set(:@running, true)
+    t.instance_variable_set(:@wait_thr, hung_waiter)
+
+    Rubik::Platform.stub(:kill_tree, nil) do
+      Rubik::Log.stub(:warn, nil) do
+        ctx.dispose
+      end
+    end
+
+    refute t.running?, "ctx.dispose must close the transport"
+    assert_nil t.instance_variable_get(:@wait_thr)
+    assert_equal 0, t.active_reaper_count, "ctx.dispose must drain all tracked reaper threads"
+  end
 end

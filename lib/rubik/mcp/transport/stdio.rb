@@ -9,6 +9,7 @@ require_relative "../../security/guard"
 require_relative "stdio_spawner"
 require_relative "stdio_line_framer"
 require_relative "stdio_inbound"
+require_relative "stdio_reaper"
 
 module Rubik
   module MCP
@@ -22,17 +23,20 @@ module Rubik
         SERVER_REQUEST_ERROR_CODE = StdioInbound::SERVER_REQUEST_ERROR_CODE
         OVERSIZED_LINE_ERROR_CODE = StdioLineFramer::OVERSIZED_LINE_ERROR_CODE
         TOOLS_LIST_CHANGED = StdioInbound::TOOLS_LIST_CHANGED
+        MAX_CONCURRENT_REAPERS = StdioReaper::MAX_CONCURRENT_REAPERS
 
         attr_reader :command, :args, :env, :inherit_env, :root_dir, :running, :wait_thr
         attr_accessor :on_notification
 
-        def initialize(command, args: [], env: {}, inherit_env: true, root_dir: Dir.pwd, guard: nil)
+        def initialize(command, args: [], env: {}, inherit_env: true, root_dir: Dir.pwd, guard: nil, ctx: nil, reaper: nil)
           @command = command
           @args = Array(args).map(&:to_s)
           @env = env || {}
           @inherit_env = self.class.coerce_inherit_env(inherit_env)
           @root_dir = File.expand_path(root_dir)
           @guard = guard || Rubik::Security::Guard.new
+          @reaper = reaper || StdioReaper.new
+          ctx&.on_dispose { dispose_with_reapers }
           @running = false
           @req_id = 0
           @stdin = nil
@@ -171,18 +175,7 @@ module Rubik
               pid_to_kill = @wait_thr.pid
               Rubik::Platform.kill_tree(pid_to_kill, identity: @child_identity)
               join_thread(@wait_thr)
-
-              if @wait_thr.alive?
-                abandoned_waiter = @wait_thr
-                Thread.new do
-                  begin
-                    abandoned_waiter.join(2.5)
-                  rescue StandardError
-                    nil
-                  end
-                  Rubik::Log.warn(:mcp, "abandoned child process pid #{pid_to_kill} did not exit within reaper window") if abandoned_waiter.alive?
-                end
-              end
+              @reaper.reap(@wait_thr, pid: pid_to_kill) if @wait_thr.alive?
             end
             @wait_thr = nil
 
@@ -234,6 +227,10 @@ module Rubik
           @wait_thr&.pid
         end
 
+        def active_reaper_count
+          @reaper.active_count
+        end
+
         class << self
           def coerce_inherit_env(value)
             StdioSpawner.coerce_inherit_env(value)
@@ -244,6 +241,11 @@ module Rubik
 
         def spawn_env
           @spawner.spawn_env
+        end
+
+        def dispose_with_reapers
+          close
+          @reaper.drain
         end
 
         def kill_thread(thread)

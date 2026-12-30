@@ -151,40 +151,31 @@ module Rubik
         @running = false
         @crashed = false
         @reader_alive = false
-        @stderr_drain&.stop
+        stderr_drain = @stderr_drain
         @stderr_drain = nil
-        begin
-          @reader_thr&.kill
-        rescue StandardError
-          nil
-        end
+        shutdown_step("stderr drain stop") { stderr_drain&.stop }
 
-        [@stdin, @stdout, @stderr].each do |io|
-          io&.close
-        rescue StandardError
-          nil
-        end
+        reader_thr = @reader_thr
+        shutdown_step("reader thread kill") { reader_thr&.kill }
+
+        pipes = [@stdin, @stdout, @stderr]
         @stdin = @stdout = @stderr = nil
+        pipes.each { |io| shutdown_step("pipe close") { io&.close } }
 
-        begin
-          @reader_thr&.join(0.5)
-        rescue StandardError
-          nil
-        end
         @reader_thr = nil
+        shutdown_step("reader thread join") { reader_thr&.join(0.5) }
 
         wait_thr = @wait_thr
         identity = @server_identity
         @wait_thr = nil
         @server_identity = nil
-        return unless wait_thr&.alive?
+        return unless wait_thr && shutdown_step("waiter alive check") { wait_thr.alive? }
 
-        Rubik::Platform.kill_tree(wait_thr.pid, identity: identity)
-        return unless wait_thr.join(WAIT_JOIN_TIMEOUT).nil?
-
-        Rubik::Log.warn(:lsp, "LSP server pid #{wait_thr.pid} did not exit within #{WAIT_JOIN_TIMEOUT}s after kill_tree")
-      rescue StandardError
-        nil
+        pid = shutdown_step("waiter pid lookup") { wait_thr.pid }
+        shutdown_step("kill_tree") { Rubik::Platform.kill_tree(pid, identity: identity) } if pid
+        shutdown_step("waiter join") do
+          Rubik::Log.warn(:lsp, "LSP server pid #{pid} did not exit within #{WAIT_JOIN_TIMEOUT}s after kill_tree") if wait_thr.join(WAIT_JOIN_TIMEOUT).nil?
+        end
       end
 
       def send_request(method, params, timeout: 5)
@@ -261,6 +252,13 @@ module Rubik
       end
 
       private
+
+      def shutdown_step(label)
+        yield
+      rescue StandardError => e
+        Rubik::Log.warn(:lsp, "Transport shutdown #{label} failed: #{e.class}: #{e.message}")
+        nil
+      end
 
       def build_read_framer
         ReadFramer.new(

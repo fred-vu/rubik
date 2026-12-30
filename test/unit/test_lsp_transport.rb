@@ -350,6 +350,111 @@ class TestLSPTransport < Minitest::Test
     assert(logged.any? { |sub, msg| sub == :lsp && msg.include?("did not exit") })
   end
 
+  def test_shutdown_continues_to_kill_tree_when_earlier_steps_fail
+    steps = []
+    failing_drain = Object.new
+    failing_drain.define_singleton_method(:stop) do
+      steps << :stderr_drain_stop
+      raise IOError, "drain stop boom"
+    end
+
+    failing_reader = Object.new
+    failing_reader.define_singleton_method(:kill) do
+      steps << :reader_kill
+      raise "reader kill boom"
+    end
+    failing_reader.define_singleton_method(:join) do |_timeout = nil|
+      steps << :reader_join
+      raise "reader join boom"
+    end
+
+    make_failing_pipe = lambda do |label|
+      io = Object.new
+      io.define_singleton_method(:close) do
+        steps << label
+        raise IOError, "#{label} boom"
+      end
+      io
+    end
+
+    stub_waiter = Object.new
+    stub_waiter.define_singleton_method(:alive?) { true }
+    stub_waiter.define_singleton_method(:pid) { 888_888 }
+    stub_waiter.define_singleton_method(:join) do |timeout = nil|
+      steps << [:wait_join, timeout]
+      self
+    end
+
+    @transport.instance_variable_set(:@stderr_drain, failing_drain)
+    @transport.instance_variable_set(:@reader_thr, failing_reader)
+    @transport.instance_variable_set(:@stdin, make_failing_pipe.call(:stdin_close))
+    @transport.instance_variable_set(:@stdout, make_failing_pipe.call(:stdout_close))
+    @transport.instance_variable_set(:@stderr, make_failing_pipe.call(:stderr_close))
+    @transport.instance_variable_set(:@wait_thr, stub_waiter)
+    @transport.instance_variable_set(:@server_identity, "ident-888")
+
+    killed = []
+    logged = []
+    Rubik::Platform.stub(:kill_tree, lambda { |pid, **kwargs|
+      steps << :kill_tree
+      killed << [pid, kwargs[:identity]]
+    }) do
+      Rubik::Log.stub(:warn, ->(sub, msg) { logged << [sub, msg] }) do
+        @transport.shutdown
+      end
+    end
+
+    assert_equal [
+      :stderr_drain_stop,
+      :reader_kill,
+      :stdin_close,
+      :stdout_close,
+      :stderr_close,
+      :reader_join,
+      :kill_tree,
+      [:wait_join, Rubik::LSP::Transport::WAIT_JOIN_TIMEOUT]
+    ], steps
+    assert_equal [[888_888, "ident-888"]], killed
+    assert_nil @transport.instance_variable_get(:@stderr_drain)
+    assert_nil @transport.instance_variable_get(:@reader_thr)
+    assert_nil @transport.instance_variable_get(:@stdin)
+    assert_nil @transport.instance_variable_get(:@stdout)
+    assert_nil @transport.instance_variable_get(:@stderr)
+    assert_nil @transport.instance_variable_get(:@wait_thr)
+    assert_nil @transport.instance_variable_get(:@server_identity)
+
+    ["drain stop boom", "reader kill boom", "stdin_close boom", "stdout_close boom", "stderr_close boom", "reader join boom"].each do |needle|
+      assert(logged.any? { |sub, msg| sub == :lsp && msg.include?(needle) }, "expected :lsp warning for #{needle}, got #{logged.inspect}")
+    end
+  end
+
+  def test_shutdown_logs_kill_tree_failure_and_still_joins_waiter
+    join_called = false
+    stub_waiter = Object.new
+    stub_waiter.define_singleton_method(:alive?) { true }
+    stub_waiter.define_singleton_method(:pid) { 777_777 }
+    stub_waiter.define_singleton_method(:join) do |_timeout = nil|
+      join_called = true
+      self
+    end
+
+    @transport.instance_variable_set(:@wait_thr, stub_waiter)
+    @transport.instance_variable_set(:@server_identity, "ident-777")
+
+    logged = []
+    Rubik::Platform.stub(:kill_tree, ->(*_args, **_kwargs) { raise Errno::EPERM, "kill_tree denied" }) do
+      Rubik::Log.stub(:warn, ->(sub, msg) { logged << [sub, msg] }) do
+        @transport.shutdown
+      end
+    end
+
+    assert join_called, "waiter join must still run after kill_tree raises"
+    assert_nil @transport.instance_variable_get(:@wait_thr)
+    assert_nil @transport.instance_variable_get(:@server_identity)
+    assert(logged.any? { |sub, msg| sub == :lsp && msg.include?("kill_tree") && msg.include?("kill_tree denied") },
+           "expected :lsp warning for kill_tree failure, got #{logged.inspect}")
+  end
+
   def test_repair_probe_spawns_with_credential_free_env
     dir = Dir.mktmpdir("rubik_probe_env")
     ctx = Rubik::Runtime::Context.new
