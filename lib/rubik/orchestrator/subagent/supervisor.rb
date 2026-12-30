@@ -6,6 +6,7 @@ require_relative "../../errors"
 require_relative "../../platform"
 require_relative "../task_cancellation"
 require_relative "model_tiers"
+require_relative "provider_resolution"
 require_relative "branch_buffer"
 require_relative "type_registry"
 require_relative "profile_snapshot"
@@ -73,6 +74,7 @@ module Rubik
         include ExecutionReads
         include TaskOwnershipSupervisor
         include WaitSupervisor
+        include ProviderResolution
         # Explicit resume_all + the bounded auto-resume sweep/reaper (issue #800).
         include AutoResumeSupervisor
 
@@ -173,7 +175,7 @@ module Rubik
           # Instance#kill does thread kill, journal IO, context dispose and
           # emit — all OUTSIDE the supervisor monitor (#680). A slow completion
           # subscriber must never stall list/spawn/status behind it.
-          outcomes = targets.map(&:kill)
+          outcomes = targets.map { |inst| safely_teardown(inst, "kill") { inst.kill } }
           announce_cancellations(cancelled)
           release_ready!
           notify_wait!
@@ -197,7 +199,7 @@ module Rubik
             ids.each { |id| kill_locked(id.to_s, true, cancelled, targets) }
             @deferred.clear if parent_id.nil?
           end
-          targets.each(&:kill)
+          targets.each { |inst| safely_teardown(inst, "kill") { inst.kill } }
           announce_cancellations(cancelled)
           notify_wait!
         end
@@ -216,7 +218,9 @@ module Rubik
             # Shutdown is unconditional teardown: a settled run has no result
             # to protect, so dispose its context instead of skipping it via
             # kill's already-finished guard (#680).
-            inst.respond_to?(:settled?) && (inst.settled? || inst.disposed?) ? inst.cleanup : inst.kill
+            safely_teardown(inst, "shutdown") do
+              inst.respond_to?(:settled?) && (inst.settled? || inst.disposed?) ? inst.cleanup : inst.kill
+            end
           end
           notify_wait!
         end
@@ -264,47 +268,23 @@ module Rubik
 
         private
 
+        # Teardown is a best-effort unwind: one target's failure (journal IO,
+        # context dispose, emit) must not strand the remaining targets with
+        # live threads, contexts, or event subscriptions.
+        def safely_teardown(target, action)
+          yield
+        rescue StandardError => e
+          id = target.respond_to?(:id) ? target.id : target
+          Rubik::Log.warn(:subagent, "[Supervisor] #{action} failed for #{id}: #{e.class}: #{e.message}")
+          nil
+        end
+
         def validate_concurrency!
           active = @instances.values.count(&:active?)
           return unless active >= @max_concurrency
 
           raise ConcurrencyExceededError,
                 "Max subagent concurrency limit reached (#{@max_concurrency}). Please wait for active subagents to finish or kill idle tasks."
-        end
-
-        def effective_tool_registry
-          @tool_registry || (Rubik::Coeffects.get(@root_context, :tool_registry) if @root_context.respond_to?(:get))
-        end
-
-        def resolve_provider_and_model(requested_model)
-          req = requested_model.to_s.strip
-          if @router
-            role = MODEL_ROLE_ALIASES.fetch(req.downcase, :default)
-            begin
-              routed = @router.route(task_type: role)
-              if routed && routed[:provider]
-                is_custom = req.downcase != "inherit" && !req.empty? && !MODEL_ROLE_ALIASES.key?(req.downcase)
-                eff_model = is_custom ? req : routed[:model]
-                return [routed[:provider], eff_model]
-              end
-            rescue StandardError => e
-              Rubik::Log.warn(:orchestrator, "subagent router failed (#{e.class}: #{e.message}); falling back to default provider")
-              nil
-            end
-          end
-
-          prov = @provider || (Rubik::Coeffects.get(@root_context, Rubik::Coeffects::LLM_CLIENT) if @root_context.respond_to?(:get))
-          [prov, req == "inherit" ? nil : req]
-        end
-
-        def build_scoped_registry(type_def, child_ctx, buffer, buffer_scope: nil)
-          tool_buffer = if buffer_scope && buffer.respond_to?(:write_for_scope)
-                          Rubik::Buffer::ScopedView.new(buffer, scope: buffer_scope)
-                        else
-                          buffer
-                        end
-          ScopedRegistry.build(source_registry: effective_tool_registry, type_def: type_def,
-                               child_ctx: child_ctx, buffer: tool_buffer, parent_buffer: @buffer_manager)
         end
 
         # Storage (rubik://storage FS-DB) KULLANIM ANINDA çözülür — ctor

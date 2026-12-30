@@ -42,6 +42,90 @@ class TestSubagentTeardownAndDurability < Minitest::Test
     inst
   end
 
+  def live_instances(sup, roles, child_of_first: false)
+    gate = Queue.new
+    provider = Object.new
+    provider.define_singleton_method(:complete) { |_h, _o = {}| gate.pop }
+    instances = []
+    roles.each_with_index do |role, index|
+      parent_id = child_of_first && index.positive? ? instances.first.id : nil
+      opts = { role: role, prompt: "work", provider: provider }
+      opts[:parent_id] = parent_id if parent_id
+      instances << sup.spawn(**opts)
+    end
+    wait_until { instances.all? { |inst| inst.state == :running } }
+    instances
+  end
+
+  def settle_live_instances(sup, instances)
+    sup.shutdown_all
+    wait_until(2.0) { instances.none? { |inst| inst.instance_variable_get(:@thread)&.alive? } }
+  end
+
+  def test_kill_isolates_a_failing_target_from_remaining_targets
+    sup = new_supervisor
+    instances = live_instances(sup, ["Survivor", "Failing"], child_of_first: true)
+    survivor, failing = instances
+    # Cascade collects children before their parent, so stubbing the child
+    # forces the parent's kill to run after the failure.
+    failing.define_singleton_method(:kill) { |**_kwargs| raise "journal IO failed" }
+    warnings = []
+
+    Rubik::Log.stub(:warn, ->(sub, msg) { warnings << "#{sub}: #{msg}" }) do
+      assert sup.kill(survivor.id, cascade: true), "kill must still report the found target"
+    end
+
+    assert_predicate survivor, :disposed?, "the remaining target must still be torn down"
+    matching = warnings.select { |w| w.include?("kill failed for #{failing.id}") }
+    assert_equal 1, matching.size, "the failing target's error must be logged once"
+    assert_includes matching.first, "journal IO failed"
+  ensure
+    failing.singleton_class.send(:remove_method, :kill) if failing
+    settle_live_instances(sup, instances) if sup && instances
+  end
+
+  def test_kill_all_isolates_a_failing_target_from_remaining_targets
+    sup = new_supervisor
+    instances = live_instances(sup, ["Failing", "Survivor"])
+    failing, survivor = instances
+    failing.define_singleton_method(:kill) { |**_kwargs| raise "context dispose failed" }
+    warnings = []
+
+    Rubik::Log.stub(:warn, ->(sub, msg) { warnings << "#{sub}: #{msg}" }) do
+      sup.kill_all
+    end
+
+    assert_predicate survivor, :disposed?, "kill_all must tear down every target after one fails"
+    matching = warnings.select { |w| w.include?("kill failed for #{failing.id}") }
+    assert_equal 1, matching.size, "the failing target's error must be logged once"
+    assert_includes matching.first, "context dispose failed"
+  ensure
+    failing.singleton_class.send(:remove_method, :kill) if failing
+    settle_live_instances(sup, instances) if sup && instances
+  end
+
+  def test_shutdown_all_isolates_a_failing_target_from_remaining_targets
+    sup = new_supervisor
+    # Shutdown unwinds in LIFO order, so the failing target must be spawned
+    # last to be processed before the survivor.
+    instances = live_instances(sup, ["Survivor", "Failing"])
+    survivor, failing = instances
+    failing.define_singleton_method(:cleanup) { |**_kwargs| raise "context dispose failed" }
+    warnings = []
+
+    Rubik::Log.stub(:warn, ->(sub, msg) { warnings << "#{sub}: #{msg}" }) do
+      sup.shutdown_all
+    end
+
+    assert_predicate survivor, :disposed?, "shutdown_all must tear down every target after one fails"
+    matching = warnings.select { |w| w.include?("shutdown failed for #{failing.id}") }
+    assert_equal 1, matching.size, "the failing target's error must be logged once"
+    assert_includes matching.first, "context dispose failed"
+  ensure
+    failing.singleton_class.send(:remove_method, :cleanup) if failing
+    settle_live_instances(sup, instances) if sup && instances
+  end
+
   def test_killing_a_settled_subagent_keeps_its_result_and_writes_no_cancellation
     sup = new_supervisor
     inst = settled_instance(sup, "Keeper")
