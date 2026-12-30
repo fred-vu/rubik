@@ -15,6 +15,10 @@ module Rubik
     # catastrophic fallback regex first refusal on classifier failures via
     # verify_fallback_regex.
     class BlockResponder
+      # Only forward known parser failures. Arbitrary exception text can
+      # contain command arguments or download credentials.
+      PARSER_FAILURES = ["tree-sitter parser unavailable for bash", "tree-sitter parser unavailable for powershell"].freeze
+
       def initialize(audit:, on_record_blocked:, fallback_regex_match:, verify_fallback_regex:)
         @audit = audit
         @on_record_blocked = on_record_blocked
@@ -183,6 +187,7 @@ module Rubik
         raise BlockedWriteError.new(
           "AST evaluation failed, so the command could not be classified; execution blocked (fail-closed): #{display_command(cmd_str)}",
           kind: :classifier_error,
+          classification_reason: PARSER_FAILURES.find { |reason| reason == error.message },
           blocked_command: display_command(cmd_str),
           rule_name: "classifier_error",
           probe_like: probe_shape?(cmd_str),

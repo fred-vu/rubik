@@ -15,9 +15,13 @@ require_relative "treesitter/zig_walker"
 module Rubik
   module AST
     class TreeSitterExtractor
+      SECURITY_RETRY_SECONDS = 30
+
       @parser_generation = 0
       @generation_mutex = Mutex.new
       @failed_parsers = {}
+      @retry_after = {}
+      @parser_locks = {}
 
       LANGUAGE_MAP = {
         ".py" => { parser: "python", walker: TreeSitter::PythonWalker },
@@ -59,7 +63,8 @@ module Rubik
           LANGUAGE_MAP.keys
         end
 
-        # Pass cache_failure: false for security classifiers so transient errors retry (#1314).
+        # Batch extraction memoizes failures. Security classifiers retry after a
+        # short cooldown so a transient outage cannot permanently block commands.
         def parser_for(lang_name, cache_failure: true)
           generation, failed = @generation_mutex.synchronize { [@parser_generation, cache_failure && @failed_parsers.key?(lang_name)] }
           return nil if failed
@@ -68,25 +73,24 @@ module Rubik
             Thread.current[:rubik_ts_parsers] = {}
             Thread.current[:rubik_ts_parser_generation] = generation
           end
-          Thread.current[:rubik_ts_parsers][lang_name] ||= begin
-            GrammarPack.parser(lang_name)
-          rescue StandardError => e
-            @generation_mutex.synchronize { @failed_parsers[lang_name] = true } if cache_failure
-            Rubik::Log.warn(:ast, "tree-sitter parser unavailable for #{lang_name}: #{e.class}: #{e.message}")
-            nil
-          end
+          parsers = Thread.current[:rubik_ts_parsers]
+          return parsers[lang_name] if parsers[lang_name]
+
+          parsers[lang_name] = cache_failure ? acquire_parser(lang_name, cache_failure: true) : security_parser(lang_name)
         end
 
         def retry_failed_parsers!
-          failed = @generation_mutex.synchronize { !@failed_parsers.empty? }
-          @generation_mutex.synchronize { @failed_parsers.clear } if failed
-          failed
+          @generation_mutex.synchronize do
+            failed = !@failed_parsers.empty? || !@retry_after.empty?
+            reset_failures
+            failed
+          end
         end
 
         def clear_parsers!
           @generation_mutex.synchronize do
             @parser_generation += 1
-            @failed_parsers.clear
+            reset_failures
           end
           GrammarPack.reset!
           Thread.current[:rubik_ts_parsers] = {}
@@ -133,6 +137,48 @@ module Rubik
         end
 
         private
+
+        # Serialize only cold security lookups for the same grammar. A waiting
+        # subagent sees the first failure before it can start another download.
+        def security_parser(lang_name)
+          lock = @generation_mutex.synchronize { @parser_locks[lang_name] ||= Mutex.new }
+          lock.synchronize do
+            deadline = @generation_mutex.synchronize { @retry_after[lang_name] }
+            return nil if deadline && monotonic_now < deadline
+
+            acquire_parser(lang_name, cache_failure: false)
+          end
+        end
+
+        def acquire_parser(lang_name, cache_failure:)
+          failures = @generation_mutex.synchronize { cache_failure ? @failed_parsers : @retry_after }
+          parser = load_parser(lang_name)
+          @generation_mutex.synchronize do
+            if parser
+              failures.delete(lang_name)
+            else
+              failures[lang_name] = cache_failure ? true : monotonic_now + SECURITY_RETRY_SECONDS
+            end
+          end
+          parser
+        end
+
+        def load_parser(lang_name)
+          GrammarPack.parser(lang_name)
+        rescue StandardError => e
+          Rubik::Log.warn(:ast, "tree-sitter parser unavailable for #{lang_name}: #{e.class}: #{e.message}")
+          nil
+        end
+
+        # Detach in-flight acquisitions so a late failure cannot undo a reset.
+        def reset_failures
+          @failed_parsers = {}
+          @retry_after = {}
+        end
+
+        def monotonic_now
+          Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        end
 
         def mapping_for(ext, code)
           mapping = LANGUAGE_MAP[ext]

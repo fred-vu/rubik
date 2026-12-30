@@ -134,6 +134,7 @@ module Rubik
           # #message — never discard it behind "rule: unknown". Defense in depth:
           # escape control chars even if a raise site forgets to.
           message: Rubik::Security.display_command(err.message),
+          classification_reason: err.respond_to?(:classification_reason) ? Rubik::Security.display_command(err.classification_reason) : nil,
           structural: cmd || rule,
           catastrophic: catastrophic?(err)
         }
@@ -141,6 +142,7 @@ module Rubik
 
       def self.render_lines(err, ctx)
         return render_chdir_outside_root(err, ctx) if ctx[:kind] == :chdir_outside_root
+        return render_classifier_error(ctx) if ctx[:kind] == :classifier_error
         return render_unstructured(ctx) if !ctx[:structural] && ctx[:message]
 
         kind_lines = render_by_kind(ctx)
@@ -156,7 +158,6 @@ module Rubik
         case ctx[:kind]
         when :unknown_command then render_unknown_command(ctx)
         when :approval_unavailable then render_approval_unavailable(ctx)
-        when :classifier_error then render_classifier_error(ctx)
         when :parse_ambiguous then render_parse_ambiguous(ctx)
         end
       end
@@ -202,12 +203,19 @@ module Rubik
       end
 
       def self.render_classifier_error(ctx)
-        [
+        lines = [
           "Security blocked: #{ctx[:message]}",
           "The command AST could not be evaluated (classifier error), so the command was not classified.",
-          "If genuinely required and safe, the operator can allowlist the exact simple command once:",
-          "  !allow-cmd add #{ctx[:quoted]}"
+          "Report the classifier failure to the operator and stop retrying."
         ]
+        unless ctx[:classification_reason].to_s.empty?
+          lines.insert(1, "The #{ctx[:classification_reason]}. Ask the operator to check grammar availability and download connectivity.")
+        end
+        if ctx[:cmd]
+          lines << "If genuinely required and safe, the operator can allowlist the exact simple command once:"
+          lines << "  !allow-cmd add #{ctx[:quoted]}"
+        end
+        lines
       end
 
       def self.render_parse_ambiguous(ctx)

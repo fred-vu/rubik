@@ -9,11 +9,8 @@ module Rubik
     module Classifier
       module Parsers
         class PowerShell
-          # Grammar-pack API decision (1.x `get_parser` vs 2.x `Pack#parser`)
-          # is made once in TreeSitterExtractor.parser_for (issue #871); the
-          # parser instance stays memoized in this thread-local.
           def self.parser
-            Thread.current[:rubik_ts_pwsh_parser] ||= Rubik::AST::TreeSitterExtractor.parser_for("powershell", cache_failure: false)
+            Rubik::AST::TreeSitterExtractor.parser_for("powershell", cache_failure: false)
           end
 
           def self.parse(expression)
