@@ -156,6 +156,38 @@ namespace :bench do
   end
 end
 
+namespace :gem do
+  desc "Check Gemfile.lock vs active tree_sitter_language_pack version and grammar cache"
+  task :check_grammars do
+    require_relative "lib/rubik/cli/doctor"
+    code = Rubik::CLI::Doctor.run(argv: [], root_dir: __dir__)
+    abort "Grammar/version drift check failed (exit #{code})." unless code.zero?
+  end
+
+  desc "Build and install the local rubik gem, then check grammar cache drift (PREFETCH=1 to pre-warm)"
+  task :install_local do
+    Rake::Task["build"].invoke
+    gem_file = File.join("pkg", "rubik-#{Rubik::VERSION}.gem")
+    sh RbConfig.ruby, "-S", "gem", "install", "--local", "--force", gem_file
+
+    run_unbundled = lambda do |*cmd|
+      if defined?(Bundler)
+        Bundler.with_unbundled_env { sh(*cmd) }
+      else
+        sh(*cmd)
+      end
+    end
+
+    run_unbundled.call(RbConfig.ruby, "-S", "rubik", "grammars", "prefetch") if ENV["PREFETCH"] == "1"
+
+    lockfile = File.join(__dir__, "Gemfile.lock")
+    require_relative "lib/rubik/cli/lockfile_check"
+    locked = Rubik::CLI::LockfileCheck.parse_gem_version(lockfile)
+    puts "Gemfile.lock tree_sitter_language_pack: #{locked || 'not found'}"
+    run_unbundled.call(RbConfig.ruby, "-S", "rubik", "doctor")
+  end
+end
+
 # Default runs the full suite via single-process loaders: test:unit_once
 # (unit) + test:integration. `rake test` (serial loader) is unchanged as the
 # full-coverage reference run. See _plan/varsayilan-test-taski-ve-paralel-strateji-2026-09-14.md.

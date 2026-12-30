@@ -28,8 +28,22 @@ if ARGV.first == "connect"
   exit(Rubik::CLI::Connect.run(argv: ARGV))
 end
 
+if ARGV.first == "doctor"
+  ARGV.shift
+  require "rubik"
+  require "rubik/cli/doctor"
+  exit(Rubik::CLI::Doctor.run(argv: ARGV))
+end
+
+if ARGV.first == "grammars"
+  ARGV.shift
+  require "rubik"
+  require "rubik/cli/grammars"
+  exit(Rubik::CLI::Grammars.run(argv: ARGV))
+end
+
 OptionParser.new do |opts|
-  opts.banner = "Usage: rubik [options] | rubik connect"
+  opts.banner = "Usage: rubik [options] | rubik connect | rubik doctor | rubik grammars <prefetch|status>"
 
   opts.on("-v", "--version", "Show version") do
     puts "rubik version #{Rubik::VERSION}"

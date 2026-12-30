@@ -20,7 +20,7 @@ class TestComponentBoundaries < Minitest::Test
     "ast" => ["platform"],
     "benchmark" => ["storage", "tools"],
     "buffer" => ["platform", "security"],
-    "cli" => ["config", "connect"],
+    "cli" => ["ast", "config", "connect"],
     "config" => ["platform"],
     "connect" => ["llm", "platform", "ui"],
     "context" => ["platform"],

@@ -19,6 +19,7 @@ module Rubik
     module GrammarPack
       DEFAULT_DOWNLOAD_TIMEOUT_SECONDS = 300
       DOWNLOAD_TIMEOUT_ENV_KEY = "RUBIK_AST_GRAMMAR_DOWNLOAD_TIMEOUT_SECONDS"
+      SECURITY_GATE_GRAMMARS = ["bash", "powershell"].freeze
 
       @mutex = Mutex.new
       @pack_handle = nil
@@ -38,6 +39,49 @@ module Rubik
           handle = pack_handle
           ensure_language_available(handle, lang_name)
           handle.parser(lang_name)
+        end
+
+        # Zero-network local cache probe (#1329). Returns true when cached,
+        # false on cache miss or when the pack lacks `language_cache_only`.
+        def grammar_cached?(lang_name)
+          grammar_cache_state(lang_name) == :cached
+        end
+
+        # Tri-state zero-network cache probe (#1329): :cached, :missing, or
+        # :unknown (when the underlying pack lacks `language_cache_only`).
+        def grammar_cache_state(lang_name)
+          handle = pack_handle
+          return :unknown unless handle.respond_to?(:language_cache_only)
+
+          cached_language?(handle, lang_name) ? :cached : :missing
+        end
+
+        # Resolved grammar cache directory reported by tree_sitter_language_pack 2.x,
+        # or nil when unavailable.
+        def cache_dir
+          return nil if default_pack.nil?
+
+          handle = pack_handle
+          handle.respond_to?(:cache_dir) ? handle.cache_dir : nil
+        end
+
+        def version
+          load_gem
+          defined?(TreeSitterLanguagePack::VERSION) ? TreeSitterLanguagePack::VERSION : nil
+        end
+
+        # Pre-warms a single grammar using `language_with_deadline` when missing
+        # from the local cache (#1329). Returns `{ language:, status: }`.
+        def prefetch(lang_name, timeout_seconds: download_timeout_seconds)
+          handle = pack_handle
+          return { language: lang_name, status: :cached } if handle.respond_to?(:language_cache_only) && cached_language?(handle, lang_name)
+
+          if handle.respond_to?(:language_with_deadline)
+            handle.language_with_deadline(lang_name, timeout_seconds.to_f)
+          else
+            handle.parser(lang_name)
+          end
+          { language: lang_name, status: :downloaded }
         end
 
         def download_timeout_seconds

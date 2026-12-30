@@ -254,6 +254,97 @@ class TestGrammarPack < Minitest::Test
     ], calls
   end
 
+  def test_grammar_cached_zero_network_probe
+    cached_pack = Object.new
+    cached_pack.define_singleton_method(:language_cache_only) { |lang| lang == "bash" ? :lang : nil }
+    cached_pack.define_singleton_method(:language_with_deadline) { |*| raise "must not download during probe" }
+
+    with_pack_handle(cached_pack) do
+      assert_equal true, Rubik::AST::GrammarPack.grammar_cached?("bash")
+      assert_equal false, Rubik::AST::GrammarPack.grammar_cached?("powershell")
+    end
+
+    cache_miss_error = Class.new(StandardError)
+    raising_pack = Object.new
+    raising_pack.define_singleton_method(:language_cache_only) { |lang| raise cache_miss_error, "Cache miss: '#{lang}'" }
+
+    with_pack_handle(raising_pack) do
+      assert_equal false, Rubik::AST::GrammarPack.grammar_cached?("bash")
+    end
+
+    legacy_pack = Object.new
+    with_pack_handle(legacy_pack) do
+      assert_equal false, Rubik::AST::GrammarPack.grammar_cached?("bash")
+      assert_equal :unknown, Rubik::AST::GrammarPack.grammar_cache_state("bash")
+    end
+  end
+
+  def test_cache_dir_reports_pack_cache_dir_or_nil
+    pack_with_dir = Object.new
+    pack_with_dir.define_singleton_method(:cache_dir) { "/tmp/ts-cache/v2.2.0/libs" }
+    with_pack_handle(pack_with_dir) do
+      assert_equal "/tmp/ts-cache/v2.2.0/libs", Rubik::AST::GrammarPack.cache_dir
+    end
+
+    pack_without_dir = Object.new
+    with_pack_handle(pack_without_dir) do
+      assert_nil Rubik::AST::GrammarPack.cache_dir
+    end
+
+    Rubik::AST::GrammarPack.stub(:default_pack, nil) do
+      assert_nil Rubik::AST::GrammarPack.cache_dir
+    end
+  end
+
+  def test_prefetch_skips_download_on_hit_and_uses_deadline_on_miss
+    calls = []
+    fake_pack = Object.new
+    fake_pack.define_singleton_method(:language_cache_only) do |lang|
+      calls << [:cache_only, lang]
+      lang == "bash" ? :cached : nil
+    end
+    fake_pack.define_singleton_method(:language_with_deadline) do |lang, deadline|
+      calls << [:deadline, lang, deadline]
+      :downloaded
+    end
+
+    with_pack_handle(fake_pack) do
+      assert_equal({ language: "bash", status: :cached }, Rubik::AST::GrammarPack.prefetch("bash", timeout_seconds: 120))
+      assert_equal({ language: "powershell", status: :downloaded }, Rubik::AST::GrammarPack.prefetch("powershell", timeout_seconds: 120))
+    end
+
+    assert_equal [
+      [:cache_only, "bash"],
+      [:cache_only, "powershell"],
+      [:deadline, "powershell", 120.0]
+    ], calls
+  end
+
+  def test_parser_for_download_error_logs_version_and_remediation
+    download_error_class = Class.new(StandardError) do
+      def self.name
+        "TreeSitterLanguagePack::DownloadError"
+      end
+    end
+
+    warnings = []
+    Rubik::AST::TreeSitterExtractor.clear_parsers!
+    Rubik::AST::GrammarPack.stub(:parser, ->(_lang) { raise download_error_class, "network timeout" }) do
+      Rubik::Log.stub(:warn, ->(_subsys, msg) { warnings << msg }) do
+        assert_nil Rubik::AST::TreeSitterExtractor.parser_for("bash", cache_failure: false)
+      end
+    end
+
+    assert_equal 1, warnings.size
+    msg = warnings.first
+    assert_includes msg, "DownloadError: network timeout"
+    assert_includes msg, "rubik doctor"
+    assert_includes msg, "rubik grammars prefetch"
+    assert_includes msg, "tree_sitter_language_pack #{TreeSitterLanguagePack::VERSION}" if defined?(TreeSitterLanguagePack::VERSION)
+  ensure
+    Rubik::AST::TreeSitterExtractor.clear_parsers!
+  end
+
   private
 
   def with_pack_handle(handle, &)

@@ -22,9 +22,10 @@ module Rubik
       end
 
       def record_failure(lang_name, error, cache_failure:, now: monotonic_now)
+        detail = format_failure_detail(error)
         if cache_failure
           @failed_parsers[lang_name] = true
-          return "tree-sitter parser unavailable for #{lang_name}: #{error.class}: #{error.message}"
+          return "tree-sitter parser unavailable for #{lang_name}: #{detail}"
         end
 
         prev = @transient_failures[lang_name]
@@ -35,7 +36,7 @@ module Rubik
           retry_after: now + delay,
           error: "#{error.class}: #{error.message}"
         }
-        "tree-sitter parser unavailable for #{lang_name}: #{error.class}: #{error.message} (retrying in #{delay.round}s)"
+        "tree-sitter parser unavailable for #{lang_name}: #{detail} (retrying in #{delay.round}s)"
       end
 
       def record_success(lang_name)
@@ -50,6 +51,22 @@ module Rubik
       end
 
       private
+
+      def format_failure_detail(error)
+        base = "#{error.class}: #{error.message}"
+        return base unless download_error?(error)
+
+        label = error.class.name || error.class.to_s
+        version = defined?(TreeSitterLanguagePack::VERSION) ? TreeSitterLanguagePack::VERSION : nil
+        version_note = version ? " [tree_sitter_language_pack #{version}]" : ""
+        "#{label}: #{error.message}#{version_note} — run `rubik doctor` to inspect cache drift or `rubik grammars prefetch` to pre-warm grammars"
+      end
+
+      def download_error?(error)
+        return true if defined?(TreeSitterLanguagePack::DownloadError) && error.is_a?(TreeSitterLanguagePack::DownloadError)
+
+        error.class.name.to_s.split("::").last == "DownloadError"
+      end
 
       def monotonic_now
         Process.clock_gettime(Process::CLOCK_MONOTONIC)

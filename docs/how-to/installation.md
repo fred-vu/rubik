@@ -57,6 +57,32 @@ The source checkout and an installed gem can coexist. The POSIX launcher
 resolves the library from its own checkout; on Windows, the first `bin` directory
 on `PATH` determines which executable runs.
 
+## Local gem installs and grammar cache drift
+
+Installing a local build via `gem build` + `gem install --local --force` can
+activate a different `tree_sitter_language_pack` version than `Gemfile.lock`
+(whose versioned cache directory may be empty). Check for drift and verify that
+the required security-gate grammars (`bash`, `powershell`) are cached without
+triggering any network download:
+
+```sh
+rubik doctor
+```
+
+Pre-warm missing security-gate grammars outside the agent loop:
+
+```sh
+rubik grammars prefetch
+```
+
+To build, install locally, and check the unbundled system gem against
+`Gemfile.lock` in one step (pass `PREFETCH=1` to pre-warm grammars):
+
+```sh
+bundle exec rake gem:install_local
+PREFETCH=1 bundle exec rake gem:install_local
+```
+
 ## CI-tested platforms
 
 The package specification supports Ruby 3.4 and later. The CI test matrix covers
