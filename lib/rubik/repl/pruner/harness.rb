@@ -249,7 +249,7 @@ module Rubik
         def compaction_config
           {
             "preserve_first_n" => fetch_cfg("context.preserve_first_n", 2),
-            "preserve_last_n" => fetch_cfg("context.preserve_last_n", 6)
+            "preserve_last_n" => fetch_cfg("context.preserve_last_n", 12)
           }
         end
 

@@ -177,7 +177,7 @@ module Rubik
         # system satırı ve sabitlenmiş hedef birimi her yerde korumalı.
         def protect_bands!(units, config)
           first_n = (config["preserve_first_n"] || config[:preserve_first_n] || 2).to_i
-          last_n = (config["preserve_last_n"] || config[:preserve_last_n] || 6).to_i
+          last_n = (config["preserve_last_n"] || config[:preserve_last_n] || 12).to_i
 
           protected_idx = {}
           head_count = 0

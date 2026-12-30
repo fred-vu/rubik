@@ -439,16 +439,16 @@ class TestConfigSchemaValidation < Minitest::Test
     config = Rubik::Config.new(root_dir: temp_dir, home_dir: temp_home)
 
     # Partial overrides that violate default sibling ratio are rejected atomically.
-    err = assert_raises(ArgumentError) { config.set("subagents.pruner.target_ratio", 0.6, persist: false) }
+    err = assert_raises(ArgumentError) { config.set("subagents.pruner.target_ratio", 0.8, persist: false) }
     assert_includes err.message, "0 < target_ratio < trigger_ratio <= 1"
-    assert_in_delta 0.35, config.fetch("subagents.pruner.target_ratio")
+    assert_in_delta 0.55, config.fetch("subagents.pruner.target_ratio")
 
     err = assert_raises(ArgumentError) { config.set("subagents.pruner.trigger_ratio", 0.3, persist: false) }
     assert_includes err.message, "0 < target_ratio < trigger_ratio <= 1"
-    assert_in_delta 0.6, config.fetch("subagents.pruner.trigger_ratio")
+    assert_in_delta 0.75, config.fetch("subagents.pruner.trigger_ratio")
 
     # Partial hash override rejected; valid paired hash override succeeds.
-    assert_raises(ArgumentError) { config.set("subagents.pruner", { "target_ratio" => 0.7 }, persist: false) }
+    assert_raises(ArgumentError) { config.set("subagents.pruner", { "target_ratio" => 0.85 }, persist: false) }
     assert_raises(ArgumentError) { config.set("subagents.pruner", { "target_ratio" => 0.8, "trigger_ratio" => 0.5 }, persist: false) }
     config.set("subagents.pruner", { "target_ratio" => 0.5, "trigger_ratio" => 0.8 }, persist: false)
     assert_in_delta 0.5, config.fetch("subagents.pruner.target_ratio")
@@ -479,15 +479,15 @@ class TestConfigSchemaValidation < Minitest::Test
     YAML
 
     config = Rubik::Config.new(root_dir: temp_dir, home_dir: temp_home)
-    assert_in_delta 0.6, config.fetch("subagents.pruner.trigger_ratio")
-    assert_in_delta 0.35, config.fetch("subagents.pruner.target_ratio")
+    assert_in_delta 0.75, config.fetch("subagents.pruner.trigger_ratio")
+    assert_in_delta 0.55, config.fetch("subagents.pruner.target_ratio")
     assert(config.warnings.any? { |w| w.include?("0 < target_ratio < trigger_ratio <= 1") })
 
     # Deleting an unrelated key recomputes @data from layers; invalid ratios
     # must have been stripped from the layers so they are not resurrected.
     config.delete("ui.color", persist: false)
-    assert_in_delta 0.6, config.fetch("subagents.pruner.trigger_ratio")
-    assert_in_delta 0.35, config.fetch("subagents.pruner.target_ratio")
+    assert_in_delta 0.75, config.fetch("subagents.pruner.trigger_ratio")
+    assert_in_delta 0.55, config.fetch("subagents.pruner.target_ratio")
   ensure
     remove_temp_dir(temp_dir)
     remove_temp_dir(temp_home)
@@ -501,14 +501,14 @@ class TestConfigSchemaValidation < Minitest::Test
     temp_home = Dir.mktmpdir
 
     config = Rubik::Config.new(root_dir: temp_dir, home_dir: temp_home)
-    assert_in_delta 0.6, config.fetch("subagents.pruner.trigger_ratio")
-    assert_in_delta 0.35, config.fetch("subagents.pruner.target_ratio")
+    assert_in_delta 0.75, config.fetch("subagents.pruner.trigger_ratio")
+    assert_in_delta 0.55, config.fetch("subagents.pruner.target_ratio")
     assert(config.warnings.any? { |w| w.include?("0 < target_ratio < trigger_ratio <= 1") })
 
     config.set("ui.color", "never", persist: false)
     config.delete("ui.color", persist: false)
-    assert_in_delta 0.6, config.fetch("subagents.pruner.trigger_ratio")
-    assert_in_delta 0.35, config.fetch("subagents.pruner.target_ratio")
+    assert_in_delta 0.75, config.fetch("subagents.pruner.trigger_ratio")
+    assert_in_delta 0.55, config.fetch("subagents.pruner.target_ratio")
   ensure
     restore_env(saved_env)
     remove_temp_dir(temp_dir) if temp_dir

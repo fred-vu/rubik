@@ -19,7 +19,7 @@ module Rubik
         module_function
 
         # Brif bütçesi tavana göre ölçeklenir (review 2026-10-09): tetik
-        # oranında (~0.6×ceiling token ≈ 2.3×ceiling karakter) sabit 200k
+        # oranında (~0.75×ceiling token ≈ 2.9×ceiling karakter) sabit 200k
         # bütçe 128k-bağlamlı modellerde HER denemeyi reddediyordu. Budayıcı
         # subagent root tavanı miras aldığından brif o tavana sığmalı:
         # zemin 200k, üst ölçek 3 karakter/token (tetik payıyla).

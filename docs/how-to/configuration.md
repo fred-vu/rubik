@@ -765,7 +765,7 @@ context:
   max_tokens_ratio: 0.85
   tool_result_prune_chars: 1500
   preserve_first_n: 2
-  preserve_last_n: 6
+  preserve_last_n: 12
   safety_margin_tokens: 1024
   # Emergency truncation strategy: the strategy of the blind truncation layer of the
   # EmergencyCompactor, engaged when structural compaction/overflow recovery falls short.
@@ -1080,23 +1080,42 @@ subagents:
   #                      enabled: false), or "off" (hide prune_context,
   #                      disable !prune and auto-fire regardless of enabled)
   #   trigger_ratio    : auto-fire once the post-turn window estimate reaches
-  #                      this share of the effective input ceiling (earlier
-  #                      than the blind 0.85 trim so semantic compression
+  #                      this share of the effective input ceiling (10pp below
+  #                      the blind 0.85 hard compaction so semantic compression
   #                      beats drop-oldest)
   #   target_ratio     : a staged plan applies only if the pruned result
-  #                      fits this share of the ceiling
+  #                      fits this share of the ceiling (all-or-nothing check:
+  #                      after_tokens <= ceiling * target_ratio)
   #   max_steps        : pruner subagent step budget
   #   model            : pruner model (nil = root provider)
   #   min_turns_between: auto-trigger rate limit (turns)
   pruner:
     enabled: true
     mode: auto
-    trigger_ratio: 0.6
-    target_ratio: 0.35
-    max_steps: 16
+    trigger_ratio: 0.75
+    target_ratio: 0.55
+    max_steps: 8
     model: null
-    min_turns_between: 5
+    min_turns_between: 10
 ```
+
+**Tuning profiles (gentle default vs proactive/aggressive):**
+
+The shipped defaults use the **gentle agentic profile** (`trigger_ratio: 0.75`,
+`target_ratio: 0.55`, `min_turns_between: 10`, `max_steps: 8`,
+`context.preserve_last_n: 12`), tuned for long-running multi-tool sessions:
+
+- **Minimum cut at trigger:** `(0.75 - 0.55) / 0.75 ≈ 26.7%` (down from legacy
+  `(0.60 - 0.35) / 0.60 = 41.7%`). Because validation enforces an all-or-nothing
+  post-apply check (`after_tokens <= ceiling * target_ratio`), the lower
+  minimum cut reduces the risk of silently dropping large chunks of active
+  working context while keeping 10pp trigger headroom and 30pp post-apply
+  headroom below `context.max_tokens_ratio: 0.85`.
+- **Opting into the legacy proactive/aggressive profile:** operators who prefer
+  earlier, steeper pruning can override via YAML or `RUBIK_SUBAGENTS_PRUNER_*`
+  and `RUBIK_CONTEXT_PRESERVE_LAST_N` environment variables
+  (`trigger_ratio: 0.6`, `target_ratio: 0.35`, `min_turns_between: 5`,
+  `max_steps: 16`, `context.preserve_last_n: 6`).
 
 ---
 

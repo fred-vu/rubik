@@ -197,10 +197,10 @@ class TestConfigUniversalEnv < Minitest::Test
 
       config = Rubik::Config.new(root_dir: @temp_root, home_dir: @temp_home)
       assert_equal true, config.fetch("subagents.pruner.enabled"), "failed for #{env_pair.inspect}"
-      assert_in_delta 0.6, config.fetch("subagents.pruner.trigger_ratio"), 0.0001, "failed for #{env_pair.inspect}"
-      assert_in_delta 0.35, config.fetch("subagents.pruner.target_ratio"), 0.0001, "failed for #{env_pair.inspect}"
-      assert_equal 16, config.fetch("subagents.pruner.max_steps"), "failed for #{env_pair.inspect}"
-      assert_equal 5, config.fetch("subagents.pruner.min_turns_between"), "failed for #{env_pair.inspect}"
+      assert_in_delta 0.75, config.fetch("subagents.pruner.trigger_ratio"), 0.0001, "failed for #{env_pair.inspect}"
+      assert_in_delta 0.55, config.fetch("subagents.pruner.target_ratio"), 0.0001, "failed for #{env_pair.inspect}"
+      assert_equal 8, config.fetch("subagents.pruner.max_steps"), "failed for #{env_pair.inspect}"
+      assert_equal 10, config.fetch("subagents.pruner.min_turns_between"), "failed for #{env_pair.inspect}"
       assert(config.warnings.any? { |w| w.include?("Ignoring invalid environment value") },
              "expected invalid environment warning for #{env_pair.inspect}, got: #{config.warnings.inspect}")
     end
@@ -210,8 +210,8 @@ class TestConfigUniversalEnv < Minitest::Test
     ENV["RUBIK_SUBAGENTS_PRUNER_TRIGGER_RATIO"] = "0.6"
     ENV["RUBIK_SUBAGENTS_PRUNER_TARGET_RATIO"] = "0.8"
     config = Rubik::Config.new(root_dir: @temp_root, home_dir: @temp_home)
-    assert_in_delta 0.6, config.fetch("subagents.pruner.trigger_ratio")
-    assert_in_delta 0.35, config.fetch("subagents.pruner.target_ratio")
+    assert_in_delta 0.75, config.fetch("subagents.pruner.trigger_ratio")
+    assert_in_delta 0.55, config.fetch("subagents.pruner.target_ratio")
     assert(config.warnings.any? { |w| w.include?("0 < target_ratio < trigger_ratio <= 1") })
   ensure
     restore_env(snapshot)

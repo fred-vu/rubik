@@ -78,7 +78,7 @@ class TestPrunerUndo < Minitest::Test
   end
 
   def completion_event(inst_id)
-    { id: inst_id, role: PRUNER_ROLE, state: "completed", storage_id: "#{inst_id}-x", max_steps: 16 }
+    { id: inst_id, role: PRUNER_ROLE, state: "completed", storage_id: "#{inst_id}-x", max_steps: 8 }
   end
 
   def apply_one_prune!(harness, shell)

@@ -479,9 +479,11 @@ class TestContextCompactorAndTruncation < Minitest::Test
     assert Rubik::Prompt::ContextCompactor.needs_compaction?(history, context_limit: 15_000, max_output_tokens: 4096, reserved_tokens: 7000)
 
     # And compact_history honors reserved_tokens to compact below the lower threshold
-    compacted = Rubik::Prompt::ContextCompactor.compact_history(history, context_limit: 15_000, max_output_tokens: 4096, reserved_tokens: 7000)
+    # Pass preserve_last_n: 6 explicitly since the 10-message fixture fits inside the default 12-message tail band.
+    cfg = { "preserve_last_n" => 6 }
+    compacted = Rubik::Prompt::ContextCompactor.compact_history(history, context_limit: 15_000, max_output_tokens: 4096, reserved_tokens: 7000, config: cfg)
     assert compacted.size < history.size || compacted.any? { |m| m[:content].include?("<compacted_summary") }
-    refute Rubik::Prompt::ContextCompactor.needs_compaction?(compacted, context_limit: 15_000, max_output_tokens: 4096, reserved_tokens: 7000)
+    refute Rubik::Prompt::ContextCompactor.needs_compaction?(compacted, context_limit: 15_000, max_output_tokens: 4096, reserved_tokens: 7000, config: cfg)
   end
 
   def test_compaction_ceiling_parity_with_config_max_output_tokens

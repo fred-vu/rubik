@@ -152,7 +152,7 @@ class TestGoalLedgerContextPinning < Minitest::Test
     history = [
       { role: "user", content: GOAL_TEXT },
       { role: "user", content: ledger.to_xml }
-    ] + (1..6).flat_map { |i| fat_tool_turn("unit#{i}") } +
+    ] + (1..9).flat_map { |i| fat_tool_turn("unit#{i}") } +
               [{ role: "user", content: "later turn" }]
 
     compacted = Rubik::Prompt::ContextCompactor.compact_history(

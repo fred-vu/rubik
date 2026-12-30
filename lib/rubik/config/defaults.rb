@@ -116,7 +116,7 @@ module Rubik
           "max_tokens_ratio" => 0.85,
           "tool_result_prune_chars" => 1500,
           "preserve_first_n" => 2,
-          "preserve_last_n" => 6,
+          "preserve_last_n" => 12,
           "safety_margin_tokens" => 1024,
           "auto_recover_on_overflow" => true,
           "log_failed_turns" => true,
@@ -218,11 +218,11 @@ module Rubik
           "pruner" => {
             "enabled" => true,
             "mode" => "auto",
-            "trigger_ratio" => 0.6,
-            "target_ratio" => 0.35,
-            "max_steps" => 16,
+            "trigger_ratio" => 0.75,
+            "target_ratio" => 0.55,
+            "max_steps" => 8,
             "model" => nil,
-            "min_turns_between" => 5
+            "min_turns_between" => 10
           }
         },
         # Goal ledger (SKILL.state ailesi, plan A): !goal'nun yapılandırılmış ΔΣ defteri — DEFAULT ON (kullanıcı

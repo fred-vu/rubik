@@ -111,7 +111,7 @@ class TestEmergencyCompactor < Minitest::Test
   # surviving prose/tool content stays intact (no blind 300/1000 cut).
   def test_structural_layer_collapses_intermediate_units_without_hard_truncation
     history = [{ role: "user", content: "start" }]
-    6.times do |i|
+    9.times do |i|
       history << { role: "assistant", tool_calls: [{ "id" => "c#{i}", "tool" => "read_file", "args" => {} }] }
       history << { role: "tool", tool_call_id: "c#{i}", content: "x" * 1500 }
     end
@@ -166,7 +166,7 @@ class TestEmergencyCompactor < Minitest::Test
   # shared reference untouched, and this assertion would fail.
   def test_structural_pass_mutates_the_caller_array_in_place
     history = [{ role: "user", content: "start" }]
-    5.times do |i|
+    9.times do |i|
       history << { role: "assistant", tool_calls: [{ "id" => "c#{i}", "tool" => "read_file", "args" => {} }] }
       history << { role: "tool", tool_call_id: "c#{i}", content: "x" * 1500 }
     end

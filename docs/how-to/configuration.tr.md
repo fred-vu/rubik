@@ -648,7 +648,7 @@ context:
   max_tokens_ratio: 0.85
   tool_result_prune_chars: 1500
   preserve_first_n: 2
-  preserve_last_n: 6
+  preserve_last_n: 12
   safety_margin_tokens: 1024
   # Acil kesme stratejisi: yapısal sıkıştırma/taşma kurtarma yetmediğinde
   # devreye giren EmergencyCompactor'ın kör kesme katmanının stratejisi.

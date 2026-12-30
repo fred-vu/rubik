@@ -22,16 +22,16 @@ module Rubik
           @dmesg = dmesg
           @event_bus = event_bus
           @ceiling_resolver = ceiling_resolver
-          @trigger_ratio = fetch_cfg("subagents.pruner.trigger_ratio", 0.6).to_f
-          @target_ratio = fetch_cfg("subagents.pruner.target_ratio", 0.35).to_f
-          @max_steps = fetch_cfg("subagents.pruner.max_steps", 16).to_i
+          @trigger_ratio = fetch_cfg("subagents.pruner.trigger_ratio", 0.75).to_f
+          @target_ratio = fetch_cfg("subagents.pruner.target_ratio", 0.55).to_f
+          @max_steps = fetch_cfg("subagents.pruner.max_steps", 8).to_i
           @model = fetch_cfg("subagents.pruner.model", nil).then { |m| m.is_a?(String) && m.strip.empty? ? nil : m }
-          @min_turns_between = fetch_cfg("subagents.pruner.min_turns_between", 5).to_i
+          @min_turns_between = fetch_cfg("subagents.pruner.min_turns_between", 10).to_i
           # Koruma bantları context.* SSOT'sundan — anlık görüntü VE canlı
           # uygulama AYNI bantla çalışır (farklı bant = "her op bayat" yanılsaması).
           @bands = {
             "preserve_first_n" => fetch_cfg("context.preserve_first_n", 2).to_i,
-            "preserve_last_n" => fetch_cfg("context.preserve_last_n", 6).to_i
+            "preserve_last_n" => fetch_cfg("context.preserve_last_n", 12).to_i
           }.freeze
           @lock = Mutex.new
           @pruners = {}              # inst_id -> iş zarfı (anlık görüntü)

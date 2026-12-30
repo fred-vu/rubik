@@ -84,7 +84,7 @@ module Rubik
         ratio = resolve_budget_value(config, "max_tokens_ratio", max_tokens_ratio, DEFAULT_MAX_TOKENS_RATIO).to_f
         tool_result_prune_chars = (config["tool_result_prune_chars"] || config[:tool_result_prune_chars] || 1500).to_i
         preserve_first_n = (config["preserve_first_n"] || config[:preserve_first_n] || 2).to_i
-        preserve_last_n = (config["preserve_last_n"] || config[:preserve_last_n] || 6).to_i
+        preserve_last_n = (config["preserve_last_n"] || config[:preserve_last_n] || 12).to_i
         safety_margin = resolve_budget_value(config, "safety_margin_tokens", safety_margin, DEFAULT_SAFETY_MARGIN_TOKENS).to_i
         max_out = resolve_budget_value(config, "max_output_tokens", max_output_tokens, DEFAULT_MAX_OUTPUT_TOKENS).to_i
         reserved = resolve_budget_value(config, "reserved_tokens", reserved_tokens, DEFAULT_RESERVED_TOKENS).to_i
