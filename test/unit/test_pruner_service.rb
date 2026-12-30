@@ -90,6 +90,51 @@ class TestPrunerService < Minitest::Test
     assert_predicate harness, :stopped?, "ctx dispose cascade must shut the worker down"
   end
 
+  def test_bind_disposes_partial_subscriptions_when_start_fails
+    ctx = wired_ctx
+    assert_bind_rollback(ctx) do |bus|
+      bus.define_singleton_method(:subscribe) do |event, context:, &listener|
+        raise "activation failed" if event == :subagent_completed
+
+        super(event, context: context, &listener)
+      end
+    end
+  end
+
+  def test_bind_stops_worker_when_provide_fails
+    ctx = wired_ctx
+    harness = nil
+    worker = nil
+    assert_bind_rollback(ctx) do
+      ctx.define_singleton_method(:provide) do |key, value|
+        harness = value
+        worker = value.instance_variable_get(:@worker)
+        super(key, value)
+        raise "activation failed"
+      end
+    end
+    assert_predicate harness, :stopped?
+    refute_predicate worker, :alive?
+  end
+
+  def test_bind_restores_previous_pruner_when_reconcile_fails
+    ctx = wired_ctx
+    previous = Object.new
+    ctx.provide(Rubik::Coeffects::PRUNER, previous)
+    manager = Rubik::Runtime::Manager.new(ctx)
+    harness = nil
+    worker = nil
+    assert_bind_rollback(ctx, target: manager) do
+      manager.define_singleton_method(:reconcile_all) do
+        harness = ctx.get(Rubik::Coeffects::PRUNER)
+        worker = harness.instance_variable_get(:@worker)
+        raise "activation failed"
+      end
+    end
+    assert_predicate harness, :stopped?
+    refute_predicate worker, :alive?
+  end
+
   def test_service_and_gate_honor_pruner_env_overrides_and_preserve_force_guard
     env_keys = [
       "RUBIK_SUBAGENTS_PRUNER_ENABLED",
@@ -260,5 +305,28 @@ class TestPrunerService < Minitest::Test
     enabled_unbound_cfg = { "subagents" => { "pruner" => { "mode" => "manual", "enabled" => false } } }
     msg_unbound = cmd.unbound_message(ctx_for.call(enabled_unbound_cfg))
     assert_includes msg_unbound, "ENABLED but did not bind (mode: manual"
+  end
+
+  private
+
+  def assert_bind_rollback(ctx, target: ctx)
+    bus = Rubik::EventBus.new
+    bus.subscribe(:turn_finished) { |_payload| }
+    listeners = bus.dispatcher.all_subscribers.values.flatten
+    services = ctx.services
+    inverses = ctx.disposable_count
+    child = nil
+    ctx.define_singleton_method(:extend) { child = super() }
+    yield bus
+
+    error = assert_raises(RuntimeError) { Rubik::REPL::Pruner::Service.bind(target, event_bus: bus) }
+    assert_equal "activation failed", error.message
+    assert_predicate child, :disposed?
+    assert_equal inverses, ctx.disposable_count
+    assert_equal services, ctx.services
+    assert_equal listeners, bus.dispatcher.all_subscribers.values.flatten
+  ensure
+    ctx.dispose
+    bus&.stop
   end
 end

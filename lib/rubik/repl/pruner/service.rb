@@ -76,23 +76,39 @@ module Rubik
           end
           Rubik::Log.warn(:repl, "pruner bound without an event bus — the LLM half stays dormant (no harvest path)") unless event_bus.respond_to?(:subscribe)
 
+          key = Rubik::Coeffects::PRUNER
+          previous = ctx.services[key] if ctx.respond_to?(:services)
           child = ctx.respond_to?(:extend) ? ctx.extend : nil
-          unless child
-            Rubik::Log.warn(:repl, "pruner bound without a disposable child ctx — worker and " \
-                                   "subscriptions live for the process lifetime")
+          begin
+            Rubik::Log.warn(:repl, "pruner bound without a disposable child ctx — worker and subscriptions live for the process lifetime") unless child
+            harness = Harness.new(
+              shell: shell, config: config, event_bus: event_bus,
+              supervisor: supervisor, dmesg: Rubik::Coeffects.get(ctx, Rubik::Coeffects::DMESG),
+              context: child
+            )
+            child&.on_dispose { harness.shutdown }
+            harness.start!
+            ctx.provide(key, harness)
+            context_or_manager.reconcile_all if context_or_manager.respond_to?(:reconcile_all)
+          rescue StandardError
+            rollback_bind(ctx, child, harness, previous)
+            raise
           end
-
-          harness = Harness.new(
-            shell: shell, config: config, event_bus: event_bus,
-            supervisor: supervisor, dmesg: Rubik::Coeffects.get(ctx, Rubik::Coeffects::DMESG),
-            context: child
-          )
-          # Ömür (§2.7): child ctx'in cascade inverse'i worker'ı kapatır.
-          child&.on_dispose { harness.shutdown }
-          harness.start!
-          ctx.provide(Rubik::Coeffects::PRUNER, harness)
-          context_or_manager.reconcile_all if context_or_manager.respond_to?(:reconcile_all)
           harness
+        end
+
+        private_class_method def self.rollback_bind(ctx, child, harness, previous)
+          key = Rubik::Coeffects::PRUNER
+          return unless harness && ctx.get(key).equal?(harness)
+
+          if previous.nil?
+            ctx.unprovide(key) if ctx.respond_to?(:unprovide)
+          else
+            ctx.provide(key, previous)
+          end
+        ensure
+          # Dispose even a partially subscribed harness if start! failed.
+          child ? child.dispose : harness&.shutdown
         end
       end
     end
