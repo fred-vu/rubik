@@ -85,6 +85,20 @@ class TestRuntimeASTService < Minitest::Test
     assert @ctx.disposed?
   end
 
+  def test_register_binds_grammar_download_timeout_from_config_and_restores_on_dispose
+    previous = Rubik::AST::GrammarPack.configured_download_timeout_seconds
+    Rubik::AST::GrammarPack.download_timeout_seconds = nil
+    @ctx.provide(Rubik::Coeffects::CONFIG, { "ast" => { "grammar_download_timeout_seconds" => 540 } })
+
+    Rubik::Runtime::ASTService.register(@ctx, @graph)
+    assert_equal 540, Rubik::AST::GrammarPack.download_timeout_seconds
+
+    @ctx.dispose
+    assert_nil Rubik::AST::GrammarPack.configured_download_timeout_seconds
+  ensure
+    Rubik::AST::GrammarPack.download_timeout_seconds = previous
+  end
+
   # ── purge_stale_entries! ───────────────────────────────────────────
 
   def test_purges_files_not_in_context_index

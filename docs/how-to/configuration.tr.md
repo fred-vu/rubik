@@ -732,6 +732,11 @@ ast:
   # (repl/lifecycle.rb warm_up!). null = ortama duyarlı varsayılan (üretimde
   # true, RUBIK_TEST=1 altında false); true/false ile zorlayabilirsiniz:
   async_warm: null
+  # Yerel önbellekte olmayan bir gramer indirilirken tree_sitter_language_pack 2.x'e
+  # (`language_with_deadline`) iletilen indirme zaman aşımı (saniye, tamsayı >= 1).
+  # Önbellekteki gramerler ağ trafiği olmadan `language_cache_only` ile yüklenir.
+  # Ortam değişkeni: RUBIK_AST_GRAMMAR_DOWNLOAD_TIMEOUT_SECONDS
+  grammar_download_timeout_seconds: 300
 
 test:
   # run_tests adaptörünün çağıranın süre vermediği durumlardaki duvar saati

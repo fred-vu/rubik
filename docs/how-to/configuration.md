@@ -903,6 +903,11 @@ ast:
   # (repl/lifecycle.rb warm_up!). null = environment-sensitive default (true in
   # production, false under RUBIK_TEST=1); you can force it with true/false:
   async_warm: null
+  # Download deadline (seconds, integer >= 1) passed to tree_sitter_language_pack 2.x
+  # (`language_with_deadline`) when a grammar is absent from the local cache.
+  # Cached grammars resolve locally via `language_cache_only` without network I/O.
+  # Env override: RUBIK_AST_GRAMMAR_DOWNLOAD_TIMEOUT_SECONDS
+  grammar_download_timeout_seconds: 300
 
 test:
   # Wall-clock ceiling for the run_tests adapter when the caller provides no

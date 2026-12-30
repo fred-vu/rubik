@@ -17,8 +17,12 @@ module Rubik
     # instance memoization stays the callers' job (thread-locals); only the
     # opaque handle itself is cached here, mutex-guarded and resettable.
     module GrammarPack
+      DEFAULT_DOWNLOAD_TIMEOUT_SECONDS = 300
+      DOWNLOAD_TIMEOUT_ENV_KEY = "RUBIK_AST_GRAMMAR_DOWNLOAD_TIMEOUT_SECONDS"
+
       @mutex = Mutex.new
       @pack_handle = nil
+      @download_timeout_seconds = nil
       @load_mutex = Mutex.new
       @load_attempted = false
       @load_available = false
@@ -31,7 +35,25 @@ module Rubik
         end
 
         def parser(lang_name)
-          pack_handle.parser(lang_name)
+          handle = pack_handle
+          ensure_language_available(handle, lang_name)
+          handle.parser(lang_name)
+        end
+
+        def download_timeout_seconds
+          configured = @mutex.synchronize { @download_timeout_seconds }
+          return configured if configured
+
+          parse_positive_timeout(ENV.fetch(DOWNLOAD_TIMEOUT_ENV_KEY, nil)) || DEFAULT_DOWNLOAD_TIMEOUT_SECONDS
+        end
+
+        def download_timeout_seconds=(value)
+          normalized = value.nil? ? nil : parse_positive_timeout(value)
+          @mutex.synchronize { @download_timeout_seconds = normalized }
+        end
+
+        def configured_download_timeout_seconds
+          @mutex.synchronize { @download_timeout_seconds }
         end
 
         # Drops the memoized handle so stubbed factories take effect in tests
@@ -55,6 +77,56 @@ module Rubik
         end
 
         private
+
+        # Cache-first acquisition for tree_sitter_language_pack 2.x (#1328):
+        # probe the local cache with zero network traffic first, and on a cache
+        # miss fetch using the configured deadline instead of the gem's 60s
+        # default. Older 2.x builds and 1.x LegacyPack fall straight through to
+        # `handle.parser(lang_name)`.
+        def ensure_language_available(handle, lang_name)
+          if handle.respond_to?(:language_cache_only)
+            return if cached_language?(handle, lang_name)
+
+            handle.language_with_deadline(lang_name, download_timeout_seconds.to_f) if handle.respond_to?(:language_with_deadline)
+          elsif handle.respond_to?(:language_with_deadline)
+            handle.language_with_deadline(lang_name, download_timeout_seconds.to_f)
+          end
+        end
+
+        def cached_language?(handle, lang_name)
+          !handle.language_cache_only(lang_name).nil?
+        rescue StandardError => e
+          raise unless cache_miss_error?(e)
+
+          false
+        end
+
+        def cache_miss_error?(error)
+          return true if defined?(TreeSitterLanguagePack::CacheMissError) && error.is_a?(TreeSitterLanguagePack::CacheMissError)
+          return true if error.class.name.to_s.split("::").last == "CacheMissError"
+
+          error.message.to_s.match?(/\bcache[\s_-]+miss\b/i)
+        end
+
+        def parse_positive_timeout(value)
+          case value
+          when Integer
+            value.positive? ? value : nil
+          when Float
+            value.finite? && value.positive? ? value : nil
+          when String
+            trimmed = value.strip
+            return nil if trimmed.empty?
+
+            if /\A\d+\z/.match?(trimmed)
+              num = trimmed.to_i
+              num.positive? ? num : nil
+            else
+              num = Float(trimmed, exception: false)
+              num&.finite? && num.positive? ? num : nil
+            end
+          end
+        end
 
         def require_tree_sitter
           require "tree_sitter_language_pack"

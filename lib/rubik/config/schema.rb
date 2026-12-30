@@ -161,6 +161,7 @@ module Rubik
         "mcp.async_load" => { type: :boolean, nullable: true },
         "mcp.servers.*.trusted_annotations" => { type: :boolean },
         "ast.async_warm" => { type: :boolean, nullable: true },
+        "ast.grammar_download_timeout_seconds" => { type: :integer, min: 1 },
         "context.auto_recover_on_overflow" => { type: :boolean },
         "context.log_failed_turns" => { type: :boolean },
         "context.tool_chronicle_in_history" => { type: :boolean },

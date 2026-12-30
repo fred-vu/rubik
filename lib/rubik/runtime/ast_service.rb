@@ -3,6 +3,7 @@
 require_relative "../log"
 require_relative "../ast"
 require_relative "../coeffects"
+require_relative "../config_reader"
 require_relative "../service_registration"
 
 require_relative "../platform"
@@ -17,6 +18,7 @@ module Rubik
           next ast_graph unless ctx
 
           ctx.provide(Rubik::Coeffects::AST_GRAPH, ast_graph)
+          bind_grammar_download_timeout(ctx)
 
           ctx.on_dispose do
             begin
@@ -32,6 +34,18 @@ module Rubik
 
           ast_graph
         end
+      end
+
+      def bind_grammar_download_timeout(ctx)
+        cfg = Rubik::Coeffects.get(ctx, Rubik::Coeffects::CONFIG)
+        return unless cfg
+
+        timeout = Rubik::Config.get(cfg, "ast.grammar_download_timeout_seconds", nil)
+        return if timeout.nil?
+
+        previous_timeout = Rubik::AST::GrammarPack.configured_download_timeout_seconds
+        Rubik::AST::GrammarPack.download_timeout_seconds = timeout
+        ctx.on_dispose { Rubik::AST::GrammarPack.download_timeout_seconds = previous_timeout }
       end
 
       # Drop graph entries for files inside the project root that the context

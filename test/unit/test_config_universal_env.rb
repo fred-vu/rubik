@@ -109,6 +109,16 @@ class TestConfigUniversalEnv < Minitest::Test
     assert_empty warnings
   end
 
+  def test_ast_grammar_download_timeout_seconds_env_coerces_and_overrides_default
+    snapshot = snapshot_env("RUBIK_AST_GRAMMAR_DOWNLOAD_TIMEOUT_SECONDS")
+    ENV["RUBIK_AST_GRAMMAR_DOWNLOAD_TIMEOUT_SECONDS"] = "450"
+
+    config = Rubik::Config.new(root_dir: @temp_root, home_dir: @temp_home)
+    assert_equal 450, config.fetch("ast.grammar_download_timeout_seconds")
+  ensure
+    restore_env(snapshot)
+  end
+
   def test_universal_boolean_env_flags_coerce_to_typed_values
     simulated_env = {
       "RUBIK_MCP_ENABLED" => "false",

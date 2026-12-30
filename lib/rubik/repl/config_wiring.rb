@@ -27,6 +27,10 @@ module Rubik
             wire_lsp_change(shell, key, val)
           end
 
+          cleanups << config.on_change("ast.grammar_download_timeout_seconds") do |_key, val, _old|
+            Rubik::AST::GrammarPack.download_timeout_seconds = val if defined?(Rubik::AST::GrammarPack)
+          end
+
           ["llm", "models", "model", "providers", "router"].each do |prefix|
             cleanups << config.on_change(prefix) do |_key, _val, _old|
               wire_llm_change(shell)

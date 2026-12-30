@@ -104,7 +104,10 @@ module Rubik
           }
         },
         "mcp" => { "enabled" => true, "servers" => {}, "timeout" => 10, "call_timeout" => 30, "async_load" => nil }, # async_load nil = env-aware; per-server "timeout" overrides
-        "ast" => { "async_warm" => nil }, # nil = env-aware default (false under RUBIK_TEST); repl/lifecycle.rb warm_up!
+        "ast" => {
+          "async_warm" => nil, # nil = env-aware default (false under RUBIK_TEST); repl/lifecycle.rb warm_up!
+          "grammar_download_timeout_seconds" => 300 # tree_sitter_language_pack 2.x download deadline on cache miss (#1328)
+        },
         "context" => {
           "include" => [],
           "exclude" => [],
