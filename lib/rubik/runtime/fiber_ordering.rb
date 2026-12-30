@@ -2,7 +2,7 @@
 
 # Pure fiber ordering for Runtime::Manager (G4 extraction): Kahn's algorithm
 # over provides/injects/requires with legacy-alias canonicalization. Returns
-# [sorted, cycled] — cycle failure REPORTING stays in the Manager (it touches
+# [sorted, cycled, cycle_path] — cycle failure REPORTING stays in the Manager (it touches
 # the context's dmesg service); this module only computes the order.
 #
 # `satisfied:` is an optional predicate (key -> bool) consulted before adding
@@ -16,7 +16,7 @@ module Rubik
       module_function
 
       def sort(fibers, satisfied: nil)
-        return [fibers, []] if fibers.size <= 1
+        return [fibers, [], []] if fibers.size <= 1
 
         provider_map = {}
         fibers.each do |f|
@@ -28,7 +28,7 @@ module Rubik
         end
 
         dependents = Hash.new { |h, k| h[k] = Set.new }
-        in_degree = Hash.new(0)
+        remaining = {}
         # Issue #785: one context lookup per distinct dependency key per sort,
         # not one per consumer that declares it.
         satisfied_cache = {}
@@ -43,23 +43,42 @@ module Rubik
             canon = Rubik::Coeffects.canonical(k)
             provider_map[canon]&.each { |p| prereqs << p if p != consumer } if canon && canon != k
           end
-          in_degree[consumer] = prereqs.size
+          remaining[consumer] = prereqs
           prereqs.each { |p| dependents[p] << consumer }
         end
 
-        queue = fibers.select { |f| in_degree[f].zero? }
+        queue = fibers.select { |f| remaining.fetch(f).empty? }
         sorted = []
         until queue.empty?
           curr = queue.shift
           sorted << curr
           dependents[curr].each do |dep|
-            in_degree[dep] -= 1
-            queue << dep if in_degree[dep].zero?
+            prereqs = remaining.fetch(dep)
+            prereqs.delete(curr)
+            queue << dep if prereqs.empty?
           end
         end
 
-        [sorted, fibers - sorted]
+        cycled = fibers - sorted
+        [sorted, cycled, cycle_path(cycled, remaining)]
       end
+
+      # Each unsorted fiber still depends on an unsorted provider. Follow those
+      # edges until one repeats, then drop any leading consumers outside the cycle.
+      def cycle_path(cycled, remaining)
+        return [] if cycled.empty?
+
+        path = []
+        positions = {}
+        fiber = cycled.first
+        until positions.key?(fiber)
+          positions[fiber] = path.size
+          path << fiber
+          fiber = remaining.fetch(fiber).first
+        end
+        path.drop(positions.fetch(fiber)) << fiber
+      end
+      private_class_method :cycle_path
     end
   end
 end

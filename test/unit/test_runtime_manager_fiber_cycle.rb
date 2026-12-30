@@ -34,6 +34,19 @@ class TestRuntimeManagerFiberCycle < Minitest::Test
     assert_includes alpha.last_error.message, "alpha, beta"
   end
 
+  def test_cycle_message_traces_dependencies_without_the_blocked_consumer
+    @manager.register_component("consumer", inject: [:alpha]) { Object.new }
+    @manager.register_component("alpha", requires: [:gamma_service]) { Object.new }
+    @manager.register_component("beta", inject: [:alpha]) { Object.new }
+    @manager.register_component("gamma", inject: [:beta], provides: [:gamma_service]) { Object.new }
+
+    @manager.reconcile_all
+
+    message = @manager.fibers.fetch("consumer").last_error.message
+    assert_includes message, "consumer, alpha, beta, gamma"
+    assert_includes message, "(cycle: alpha -> gamma -> beta -> alpha)"
+  end
+
   def test_manager_stays_usable_after_cycle_detection
     @manager.register_component("alpha", inject: [:beta_service], provides: [:alpha_service]) { |_ctx| Object.new }
     @manager.register_component("beta", inject: [:alpha_service], provides: [:beta_service]) { |_ctx| Object.new }
