@@ -38,6 +38,17 @@ module Rubik
       # Soft pending-buffer bound so a newline-free stream cannot grow
       # @pending unboundedly.
       MAX_PENDING_BYTES = 8 * 1024
+      # Rouge's Terminal256 formatter turns a codeblock's mandatory trailing
+      # "\n" into reset+"\n"+style+reset, leaving a phantom ANSI-only final
+      # line (optionally prefixed by indent or blockquote bars).
+      ROUGE_TRAILING_BLANK_RE = /
+        \n
+        [ \t]*
+        (?:\e\[[0-9;]*m[┃│]\e\[[0-9;]*m[ \t]*)*
+        \e\[(?:38;5;\d+|48;5;\d+|01|04)(?:;(?:38;5;\d+|48;5;\d+|01|04))*m
+        \e\[(?:39|49|00)(?:;(?:39|49|00))*m
+        \n?\z
+      /x
 
       @tty_markdown_mutex = Mutex.new
       @tty_markdown_loaded = false
@@ -151,8 +162,9 @@ module Rubik
         return nil if rendered.nil?
 
         rendered = MarkdownPreprocessor.restore(rendered)
+        rendered = rendered.sub(ROUGE_TRAILING_BLANK_RE, "")
         rendered = "#{rendered}\n" unless rendered.end_with?("\n")
-        rendered.strip.empty? ? nil : rendered
+        Rubik::UI::Capability.strip_ansi(rendered).strip.empty? ? nil : rendered
       end
 
       # TTY crashes on empty fences ("```\n```"); a fence-only block has no

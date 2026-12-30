@@ -639,7 +639,50 @@ class TestUIMarkdownStream < Minitest::Test
     end
   end
 
+  def test_terminal256_strips_phantom_trailing_blank_line_across_code_blocks
+    with_tty_markdown_mode(256) do
+      # Fence followed by blockquote must keep exactly one blank separator line.
+      doc = "```ruby\nputs 1\n```\n> alıntı\n"
+      batch = Rubik::UI::MarkdownStream.render_document(doc, color_theme, enabled: true)
+      live = collect_segments(Rubik::UI::MarkdownStream.new(color_theme, enabled: true), [doc]).join
+      assert_equal live, batch
+      assert_equal "puts 1\n\n┃  alıntı\n", Rubik::UI::Capability.strip_ansi(batch)
+
+      # Non-230 foreground colors (e.g. diff Deleted -> xterm 1) also strip cleanly.
+      diff_out = Rubik::UI::MarkdownStream.render_document("```diff\n-old\n```\n", color_theme, enabled: true)
+      assert_equal "-old\n", Rubik::UI::Capability.strip_ansi(diff_out)
+
+      # Interior blank lines inside a code block must be preserved.
+      multi_out = Rubik::UI::MarkdownStream.render_document("```ruby\na = 1\n\nb = 2\n```\n", color_theme, enabled: true)
+      assert_equal "a = 1\n\nb = 2\n", Rubik::UI::Capability.strip_ansi(multi_out)
+
+      # Explicit trailing blank line inside a fence keeps its single blank line.
+      trailing_out = Rubik::UI::MarkdownStream.render_document("```ruby\na = 1\n\n```\n", color_theme, enabled: true)
+      assert_equal "a = 1\n\n", Rubik::UI::Capability.strip_ansi(trailing_out)
+
+      # Blank-only fence with a language tag renders empty (matching mode 8).
+      assert_equal "", Rubik::UI::MarkdownStream.render_document("```ruby\n\n```\n", color_theme, enabled: true)
+
+      # Fenced code block inside a blockquote must not emit a phantom empty rail line.
+      quoted_out = Rubik::UI::MarkdownStream.render_document("> ```ruby\n> puts 1\n> ```\n", color_theme, enabled: true)
+      assert_equal "┃  puts 1\n", Rubik::UI::Capability.strip_ansi(quoted_out)
+    end
+  end
+
   private
+
+  def with_tty_markdown_mode(mode)
+    real_md = Rubik::UI::MarkdownStream.tty_markdown
+    forced_md = Object.new
+    forced_md.define_singleton_method(:parse) do |src, **opts|
+      real_md.parse(src, **opts, mode: mode)
+    end
+    orig_md = Rubik::UI::MarkdownStream.method(:tty_markdown)
+    Rubik::UI::MarkdownStream.define_singleton_method(:tty_markdown) { forced_md }
+    yield
+  ensure
+    Rubik::UI::MarkdownStream.define_singleton_method(:tty_markdown, orig_md)
+  end
 
   def probe_loaded_features(body)
     lib_dir = File.expand_path("../../lib", __dir__)
