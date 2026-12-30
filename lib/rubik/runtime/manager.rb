@@ -139,14 +139,17 @@ module Rubik
         # ComponentFiber#ready_to_activate? (root-level has?) keeps the two
         # consistent — a fiber with a dropped edge can activate without the
         # provider, so the ordering constraint is genuinely unnecessary.
-        sorted, cycled = FiberOrdering.sort(fibers, satisfied: ->(key) { @context.has?(key) })
-        handle_fiber_cycle(cycled) unless cycled.empty?
+        satisfied = ->(key) { @context.has?(key) }
+        sorted, cycled = FiberOrdering.sort(fibers, satisfied: satisfied)
+        handle_fiber_cycle(cycled, satisfied: satisfied) unless cycled.empty?
         sorted
       end
 
-      def handle_fiber_cycle(cycle_fibers)
+      def handle_fiber_cycle(cycle_fibers, satisfied: nil)
         names = cycle_fibers.map(&:name).join(", ")
+        example = FiberOrdering.example_cycle(cycle_fibers, satisfied: satisfied)
         msg = "Dependency cycle detected among fibers: #{names}"
+        msg = "#{msg} (example cycle: #{example})" if example
         Rubik::Log.warn(:runtime, msg)
         dmesg = begin
           @context.resolve(Rubik::Coeffects::DMESG)

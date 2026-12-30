@@ -138,4 +138,51 @@ class TestSpatiotemporalRuntime < Minitest::Test
     @manager.dispose!
     assert_empty active_listeners, "All listeners must be cleanly unwound on manager disposal"
   end
+
+  # Issue #1348: Manager#register_fiber reconciles only the newly registered
+  # fiber; a pending fiber waiting on the new fiber's `provides` wakes only
+  # on a later `reconcile_all` or `provide`.
+  def test_register_fiber_reconciles_only_registered_fiber_until_provide_or_reconcile_all
+    consumer_a_activations = 0
+    consumer_a = Rubik::Runtime::ComponentFiber.new(name: "consumer_a", inject: [:service_a]) do |sub_ctx, _cfg|
+      consumer_a_activations += 1
+      sub_ctx.require(:service_a)
+    end
+    @manager.register_fiber(consumer_a)
+    assert_equal :pending, consumer_a.state
+    assert_equal 0, consumer_a_activations
+
+    provider_a = Rubik::Runtime::ComponentFiber.new(name: "provider_a", provides: [:service_a]) do |_sub_ctx, _cfg|
+      @ctx.provide(:service_a, :value_a)
+      :provider_a_instance
+    end
+    @manager.register_fiber(provider_a)
+
+    assert_equal :active, provider_a.state, "newly registered provider should activate immediately"
+    assert @ctx.has?(:service_a), "provider factory populated the context directly"
+    assert_equal :pending, consumer_a.state, "register_fiber must not reconcile unrelated pending fibers"
+    assert_equal 0, consumer_a_activations
+
+    @manager.reconcile_all
+    assert_equal :active, consumer_a.state, "pending consumer wakes on subsequent reconcile_all"
+    assert_equal 1, consumer_a_activations
+
+    consumer_b_activations = 0
+    consumer_b = Rubik::Runtime::ComponentFiber.new(name: "consumer_b", inject: [:service_b]) do |sub_ctx, _cfg|
+      consumer_b_activations += 1
+      sub_ctx.require(:service_b)
+    end
+    @manager.register_fiber(consumer_b)
+    assert_equal :pending, consumer_b.state
+
+    provider_b = Rubik::Runtime::ComponentFiber.new(name: "provider_b", provides: [:service_b]) { |_sub_ctx, _cfg| :provider_b_instance }
+    @manager.register_fiber(provider_b)
+    assert_equal :active, provider_b.state
+    assert_equal :pending, consumer_b.state, "register_fiber alone leaves consumer_b pending"
+    assert_equal 0, consumer_b_activations
+
+    @manager.provide(:service_b, :value_b)
+    assert_equal :active, consumer_b.state, "pending consumer wakes on subsequent manager.provide"
+    assert_equal 1, consumer_b_activations
+  end
 end

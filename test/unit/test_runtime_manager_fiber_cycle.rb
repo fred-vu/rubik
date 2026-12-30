@@ -106,4 +106,34 @@ class TestRuntimeManagerFiberCycle < Minitest::Test
     assert alpha_ran
     assert_empty @manager.failed_fibers
   end
+
+  def test_cycle_diagnostic_surfaces_example_cycle_edge_chain
+    @manager.register_component("alpha", inject: [:beta_service], provides: [:alpha_service]) { |_ctx| Object.new }
+    @manager.register_component("beta", inject: [:alpha_service], provides: [:beta_service]) { |_ctx| Object.new }
+
+    expected_chain = "alpha --(beta_service)--> beta --(alpha_service)--> alpha"
+    assert_output(nil, /#{Regexp.escape(expected_chain)}/) { @manager.reconcile_all }
+
+    alpha = @manager.fibers["alpha"]
+    assert_includes alpha.last_error.message, expected_chain
+  end
+
+  def test_example_cycle_isolates_loop_from_dependent_tail_and_returns_nil_when_acyclic
+    tail = Rubik::Runtime::ComponentFiber.new(name: "tail", inject: [:alpha_service]) { |_ctx| Object.new }
+    alpha = Rubik::Runtime::ComponentFiber.new(name: "alpha", inject: [:beta_service], provides: [:alpha_service]) { |_ctx| Object.new }
+    beta = Rubik::Runtime::ComponentFiber.new(name: "beta", inject: [:gamma_service], provides: [:beta_service]) { |_ctx| Object.new }
+    gamma = Rubik::Runtime::ComponentFiber.new(name: "gamma", inject: [:alpha_service], provides: [:gamma_service]) { |_ctx| Object.new }
+
+    _sorted, cycled = Rubik::Runtime::FiberOrdering.sort([tail, alpha, beta, gamma])
+    chain = Rubik::Runtime::FiberOrdering.example_cycle(cycled)
+    assert_equal "alpha --(beta_service)--> beta --(gamma_service)--> gamma --(alpha_service)--> alpha", chain
+
+    # Acyclic ordering is unchanged and example_cycle returns nil
+    acyclic_provider = Rubik::Runtime::ComponentFiber.new(name: "prov", provides: [:svc]) { |_ctx| Object.new }
+    acyclic_consumer = Rubik::Runtime::ComponentFiber.new(name: "cons", inject: [:svc]) { |_ctx| Object.new }
+    sorted, none_cycled = Rubik::Runtime::FiberOrdering.sort([acyclic_consumer, acyclic_provider])
+    assert_equal [acyclic_provider, acyclic_consumer], sorted
+    assert_empty none_cycled
+    assert_nil Rubik::Runtime::FiberOrdering.example_cycle([acyclic_consumer, acyclic_provider])
+  end
 end
