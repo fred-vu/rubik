@@ -181,4 +181,68 @@ class TestPathRequestCommand < Minitest::Test
     assert_includes @out.string, "[Rubik::Allow] Added allowed external directory"
     assert_includes @shell.buffer_manager.allowed_external_dirs, File.expand_path("#{@tmp}/human-granted")
   end
+
+  def test_path_request_log_bounds_entries_and_retains_tail
+    log = Rubik::REPL::Commands::PathRequestLog.new(max_entries: 5)
+    (1..9).each do |i|
+      log.file!(path: "/tmp/dir-#{i}", scope: "ro", requested_by: "agent", at: "2026-01-01T00:00:0#{i}Z")
+    end
+
+    assert_equal 5, log.entries.size
+    assert_equal ["/tmp/dir-5", "/tmp/dir-6", "/tmp/dir-7", "/tmp/dir-8", "/tmp/dir-9"],
+                 log.entries.map(&:path)
+    assert_equal 5, log.pending.size
+  end
+
+  def test_path_request_log_deduplicates_pending_same_path_and_scope
+    log = Rubik::REPL::Commands::PathRequestLog.new(max_entries: 10)
+    first = log.file!(path: "/tmp/shared", scope: "ro", requested_by: "agent-1", at: "2026-01-01T00:00:01Z")
+    second = log.file!(path: "/tmp/shared", scope: "ro", requested_by: "agent-2", at: "2026-01-01T00:00:02Z")
+    rw_entry = log.file!(path: "/tmp/shared", scope: "rw", requested_by: "agent-1", at: "2026-01-01T00:00:03Z")
+
+    assert_same first, second
+    assert_equal 2, log.entries.size
+    assert_equal "agent-2", second.requested_by
+    assert_equal "2026-01-01T00:00:02Z", second.at
+    assert_equal ["ro", "rw"], log.pending.map(&:scope)
+    refute_same first, rw_entry
+  end
+
+  def test_path_request_log_resolve_and_clear
+    log = Rubik::REPL::Commands::PathRequestLog.new
+    log.file!(path: "/tmp/a", scope: "ro", requested_by: "agent", at: "t1")
+    log.file!(path: "/tmp/a", scope: "rw", requested_by: "agent", at: "t2")
+    log.file!(path: "/tmp/b", scope: "ro", requested_by: "agent", at: "t3")
+
+    resolved_ro = log.resolve!(path: "/tmp/a", scope: "ro")
+    assert_equal 1, resolved_ro.size
+    assert_equal "resolved", resolved_ro.first.status
+    assert_equal([["/tmp/a", "rw"], ["/tmp/b", "ro"]], log.pending.map { |e| [e.path, e.scope] })
+
+    resolved_all_a = log.resolve!(path: "/tmp/a")
+    assert_equal 1, resolved_all_a.size
+    assert_equal([["/tmp/b", "ro"]], log.entries.map { |e| [e.path, e.scope] })
+
+    cleared = log.clear!
+    assert_equal 1, cleared.size
+    assert_predicate log, :empty?
+    assert_empty log.pending
+  end
+
+  def test_human_allow_dir_resolves_matching_pending_path_requests
+    target = File.join(@tmp, "requested-dir")
+    as_agent do
+      @shell.execute_input("!request-dir #{target} --ro")
+      @shell.execute_input("!request-dir #{target} --rw")
+    end
+    assert_equal 2, @shell.pending_path_requests.pending.size
+
+    @shell.execute_input("!allow-dir #{target} --ro")
+    assert_equal ["rw"], @shell.pending_path_requests.pending.map(&:scope),
+                 "granting --ro must resolve the pending ro request without resolving rw"
+
+    @shell.execute_input("!allow-dir #{target} --rw")
+    assert_empty @shell.pending_path_requests.pending,
+                 "granting --rw must resolve the remaining rw request"
+  end
 end

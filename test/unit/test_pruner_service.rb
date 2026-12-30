@@ -261,4 +261,101 @@ class TestPrunerService < Minitest::Test
     msg_unbound = cmd.unbound_message(ctx_for.call(enabled_unbound_cfg))
     assert_includes msg_unbound, "ENABLED but did not bind (mode: manual"
   end
+
+  def test_bind_rolls_back_child_worker_and_subscriptions_when_provide_raises
+    ctx = wired_ctx
+    bus = Rubik::EventBus.new
+    captured_child = nil
+    orig_extend = ctx.method(:extend)
+    ctx.define_singleton_method(:extend) do
+      captured_child = orig_extend.call
+    end
+    orig_provide = ctx.method(:provide)
+    ctx.define_singleton_method(:provide) do |key, value|
+      raise "provide boom" if key == Rubik::Coeffects::PRUNER
+
+      orig_provide.call(key, value)
+    end
+
+    err = assert_raises(RuntimeError) do
+      Rubik::REPL::Pruner::Service.bind(ctx, config: enabled_cfg, event_bus: bus)
+    end
+    assert_equal "provide boom", err.message
+    refute_nil captured_child
+    assert_predicate captured_child, :disposed?, "child context must be disposed on provide failure"
+    assert_nil ctx.get(Rubik::Coeffects::PRUNER)
+    assert_equal 0, bus.dispatcher.all_subscribers.values.sum(&:size),
+                 "event bus subscriptions must return to baseline after rollback"
+    refute(Thread.list.any? { |t| t.name == "rubik-pruner" && t.alive? },
+           "pruner worker thread must be stopped after provide rollback")
+  ensure
+    bus&.stop
+    ctx&.dispose unless ctx&.disposed?
+  end
+
+  def test_bind_rolls_back_coeffect_child_worker_and_subscriptions_when_reconcile_raises
+    ctx = wired_ctx
+    bus = Rubik::EventBus.new
+    captured_child = nil
+    orig_extend = ctx.method(:extend)
+    ctx.define_singleton_method(:extend) do
+      captured_child = orig_extend.call
+    end
+    manager = Rubik::Runtime::Manager.new(ctx)
+    manager.define_singleton_method(:reconcile_all) { raise "reconcile boom" }
+
+    err = assert_raises(RuntimeError) do
+      Rubik::REPL::Pruner::Service.bind(manager, config: enabled_cfg, event_bus: bus)
+    end
+    assert_equal "reconcile boom", err.message
+    refute_nil captured_child
+    assert_predicate captured_child, :disposed?, "child context must be disposed on reconcile failure"
+    assert_nil ctx.get(Rubik::Coeffects::PRUNER), "PRUNER coeffect must be unprovided on rollback"
+    assert_equal 0, bus.dispatcher.all_subscribers.values.sum(&:size),
+                 "event bus subscriptions must return to baseline after rollback"
+    refute(Thread.list.any? { |t| t.name == "rubik-pruner" && t.alive? },
+           "pruner worker thread must be stopped after reconcile rollback")
+  ensure
+    bus&.stop
+    ctx&.dispose unless ctx&.disposed?
+  end
+
+  def test_bind_and_harness_start_clean_up_partial_subscriptions_on_midway_failure
+    ctx = wired_ctx
+    bus = Rubik::EventBus.new
+    captured_child = nil
+    orig_extend = ctx.method(:extend)
+    ctx.define_singleton_method(:extend) do
+      captured_child = orig_extend.call
+    end
+
+    subscribe_calls = 0
+    orig_subscribe = bus.method(:subscribe)
+    bus.define_singleton_method(:subscribe) do |event_name, **kwargs, &blk|
+      subscribe_calls += 1
+      raise "subscribe boom" if subscribe_calls == 2
+
+      orig_subscribe.call(event_name, **kwargs, &blk)
+    end
+
+    err = assert_raises(RuntimeError) do
+      Rubik::REPL::Pruner::Service.bind(ctx, config: enabled_cfg, event_bus: bus)
+    end
+    assert_equal "subscribe boom", err.message
+    assert_predicate captured_child, :disposed?
+    assert_equal 0, bus.dispatcher.all_subscribers.values.sum(&:size),
+                 "partial subscriptions must be unsubscribed when start! fails midway"
+
+    # Also verify direct Harness#start! without a child context cleans up partial subscriptions.
+    subscribe_calls = 0
+    standalone = Rubik::REPL::Pruner::Harness.new(
+      shell: ShellStub.new([]), config: enabled_cfg, event_bus: bus, supervisor: Object.new, context: nil
+    )
+    assert_raises(RuntimeError) { standalone.start! }
+    assert_equal 0, bus.dispatcher.all_subscribers.values.sum(&:size),
+                 "standalone Harness#start! must roll back partial subscriptions on error"
+  ensure
+    bus&.stop
+    ctx&.dispose unless ctx&.disposed?
+  end
 end

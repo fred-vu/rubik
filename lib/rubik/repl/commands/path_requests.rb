@@ -15,17 +15,56 @@ module Rubik
         # nothing on the agent path may transition it.
         Entry = Struct.new(:path, :scope, :requested_by, :at, :status, keyword_init: true)
 
-        def initialize
+        # Issue #1361: cap session-scoped request log so long sessions cannot
+        # accumulate unbounded entries.
+        MAX_ENTRIES = 100
+
+        def initialize(max_entries: MAX_ENTRIES)
+          @max_entries = max_entries
           @entries = []
         end
 
-        # Files one request and returns the entry. Purely additive; callers
-        # must not mutate manager root sets or config around this call.
+        # Files one request and returns the entry. Deduplicates repeated
+        # pending filings for the same (path, scope) by updating metadata and
+        # refreshing recency, and evicts oldest entries beyond @max_entries.
+        # Callers must not mutate manager root sets or config around this call.
         def file!(path:, scope:, requested_by:, at:)
+          existing = @entries.find { |e| e.status == "pending" && e.path == path && e.scope == scope }
+          if existing
+            existing.requested_by = requested_by
+            existing.at = at
+            @entries.delete(existing)
+            @entries << existing
+            return existing
+          end
+
           entry = Entry.new(path: path, scope: scope, requested_by: requested_by,
                             at: at, status: "pending")
           @entries << entry
+          overflow = @entries.size - @max_entries
+          @entries.shift(overflow) if overflow.positive?
           entry
+        end
+
+        # Marks matching pending requests as resolved and removes them from
+        # the log so completed entries do not accumulate over long sessions.
+        def resolve!(path:, scope: nil)
+          resolved = []
+          @entries.reject! do |entry|
+            matched = entry.status == "pending" && entry.path == path && (scope.nil? || entry.scope == scope)
+            if matched
+              entry.status = "resolved"
+              resolved << entry
+            end
+            matched
+          end
+          resolved
+        end
+
+        def clear!
+          cleared = @entries.dup
+          @entries.clear
+          cleared
         end
 
         def entries

@@ -40,6 +40,12 @@ module Rubik
       # WAKE_KINDS so they never pollute history or wake maestro turns.
       WAKE_KINDS = [:completed, :budget_exhausted, :error_paused, :message, :question, :task].freeze
 
+      # Issue #1355: bound the user-channel standby notice buffer when prompt
+      # flushes never run (quiet-stream, piped, or long autonomous loops),
+      # retaining the newest entries in order (TerminalGuard::QUIET_INBOX_LIMIT
+      # precedent).
+      MAX_SUBAGENT_NOTICES = 100
+
       # Single home of the "safe notice print" fallback pattern that used to
       # be reimplemented per call site (lifecycle boot notices, MCP boot
       # notices, subagent routing, flush; turn_recorder keeps its own until
@@ -213,7 +219,10 @@ module Rubik
           return false unless host_active_loop.equal?(loop_instance)
 
           loop_instance.enqueue_subagent_notice(notice) if loop_instance.respond_to?(:enqueue_subagent_notice)
-          subagent_notices << line
+          notices = subagent_notices
+          notices << line
+          overflow = notices.size - MAX_SUBAGENT_NOTICES
+          notices.shift(overflow) if overflow.positive?
           true
         end
       end

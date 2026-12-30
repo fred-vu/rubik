@@ -14,6 +14,8 @@ module Rubik
       # #685: teardown must not block the main thread on an indexer that
       # ignores the cooperative stop flag (the flag is checked per file).
       INDEXER_JOIN_TIMEOUT = 2.0
+      # #1356: bounded join after escalating a timed-out indexer thread to kill.
+      INDEXER_KILL_JOIN_TIMEOUT = 0.5
 
       # Öneri 3 (Kademe 4): warm_ast_graph / stop_background_indexer /
       # join_indexer_safely / perform_warm_ast_graph,
@@ -83,12 +85,11 @@ module Rubik
       # join mechanics live in Concurrency::Join; the failure log channel
       # stays here.
       #
-      # Cooperative cancellation, NOT Thread#kill: a one-shot warm cycle may run
-      # perform_warm_ast_graph's delta-scan -> index -> purge -> save_to_cache
-      # chain, and #kill would abort it between save_to_cache and completion,
-      # leaving a partially written / inconsistent cache (AGENTS.md §5 leaked
-      # side-effects + partial-write). The worker checks stop_token[:requested]
-      # before committing the cache; here we only request + graceful-join.
+      # Cooperative cancellation first, escalating to bounded Thread#kill +
+      # bounded join when the worker does not exit within INDEXER_JOIN_TIMEOUT
+      # (#1356). Cache writes use Platform.atomic_write (temp file + rename)
+      # and perform_warm_ast_graph finishes warmup tokens in ensure, so killing
+      # a wedged thread cannot corrupt the cache or wedge future warmups.
       def stop_background_indexer
         runs = active_indexer_runs
         runs << { thread: @indexer_thread, stop_token: nil } if @indexer_thread && runs.none? { |r| r[:thread].equal?(@indexer_thread) }
@@ -101,7 +102,12 @@ module Rubik
                    else
                      join_indexer_thread(run[:thread], INDEXER_JOIN_TIMEOUT)
                    end
-          debug_warn("Background AST indexer did not stop within #{INDEXER_JOIN_TIMEOUT}s") if result == :timeout
+          next unless result == :timeout
+
+          debug_warn("Background AST indexer did not stop within #{INDEXER_JOIN_TIMEOUT}s — terminating thread")
+          run[:thread].kill
+          kill_result = join_indexer_thread(run[:thread], INDEXER_KILL_JOIN_TIMEOUT)
+          debug_warn("Background AST indexer remained alive after kill within #{INDEXER_KILL_JOIN_TIMEOUT}s") if kill_result == :timeout
         end
         runs.select! { |run| run[:thread].alive? }
         @indexer_thread = runs.last&.fetch(:thread, nil)

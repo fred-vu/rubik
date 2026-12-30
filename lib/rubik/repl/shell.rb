@@ -247,6 +247,7 @@ module Rubik
           end
         end
         run_step.call("spinner kill") { @ui_renderer&.spinner&.kill }
+        run_step.call("input history clear") { clear_input_history }
         run_step.call("background indexer teardown") { stop_background_indexer }
         cleanups = @config_cleanups || []
         @config_cleanups = []

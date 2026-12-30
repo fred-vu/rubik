@@ -10,31 +10,19 @@ require_relative "undo_stack"
 module Rubik
   module REPL
     module Pruner
-      # Düzlem 1 çekirdeği (Vakanüvis::Harness yapısı): tek worker thread
-      # + sınırlı FIFO (Concurrency::Worker iskeleti: atomik kabul,
-      # idempotent kapanış, busy sayımı ve son-çare ağı iskelettedir).
-      # ANLIK GÖRÜNTÜ her zaman ÇAĞIRAN thread'de alınır
-      # (:turn_finished abonelik bloğu turn thread'inde koşar; araç/komut
-      # çağrısı da turn thread'indedir) — worker shell durumuna ASLA
-      # dokunmaz; o yalnız brif kurar, doğurur, hasat eder ve planı
-      # aşamalar. Sessizlik sözleşmesi: "Context Pruner" SILENT_ROLES'tadır
-      # — notice yok, wake yok, yalnız dmesg. Uygulama (pencere takası)
-      # yalnız turn thread'inde, apply_staged_prune_plan! üzerinden.
+      # Single worker thread + bounded FIFO (Concurrency::Worker). Snapshots are
+      # taken on the calling thread; the worker never touches shell state and
+      # only builds briefs, spawns, harvests, and stages plans. "Context Pruner"
+      # is silent (dmesg only); window swaps run on the turn thread via
+      # apply_staged_prune_plan!.
       class Harness
         include Concurrency::Worker
 
-        # STOP işareti iskeletin tek ev sahibinde; sabit adı yaşar.
         STOP = Concurrency::Worker::STOP
         MAX_QUEUE = 16
-        # Olay adları tek evden okunur: Rubik::Events bağımlılıksız bir
-        # yapraktır (uris.rb öncülü) — izolasyon doktrini bozulmadan isimler
-        # yayıncı ve abonede aynı kaynaktan düşer.
         TURN_EVENT = Rubik::Events::TURN_FINISHED
         COMPLETED_EVENT = Rubik::Events::SUBAGENT_COMPLETED
-        # Issue #758: an error-paused run parks up to error_wait_timeout
-        # (300 s) without a completion — the subscription reconciles the
-        # gate when the pause lands instead of reporting busy the whole
-        # time.
+        # Issue #758: reconcile the gate on error-paused runs too.
         ERROR_PAUSED_EVENT = Rubik::Events::SUBAGENT_ERROR_PAUSED
         TYPE_NAME = "pruner"
         PRUNER_ROLE = "Context Pruner"
@@ -61,10 +49,13 @@ module Rubik
         # ---- yaşam döngüsü ---------------------------------------------------
 
         def start!
-          subscribe_events
+          tokens = subscribe_events
           @worker = Thread.new { run_worker }
           @worker.name = "rubik-pruner" if @worker.respond_to?(:name=)
           self
+        rescue StandardError
+          unsubscribe_tokens(tokens)
+          raise
         end
 
         # ---- talep düzlemi (prune_context aracı / !prune komutu) ----------
@@ -143,30 +134,31 @@ module Rubik
         private
 
         def subscribe_events
-          return unless @event_bus.respond_to?(:subscribe)
+          return [] unless @event_bus.respond_to?(:subscribe)
 
-          # Anlık görüntü abonelik bloğunda alınır. DÜRÜST NOT: bus post'u
-          # fire-and-forget'tir — blok rubik-kworker thread'inde koşar, turn
-          # thread'i DEĞİLDİR; okuma bir sonraki turn'ün pencere mutasyonuyla
-          # yarışabilir. Güvenlik apply katmanından gelir: hash8 yeniden
-          # doğrulaması yarışan birimleri "bayat op" olarak atlar (sayılır),
-          # uygulama-sonu değişmezleri ve kopyala-doğrula-takas pencereyi
-          # bozulmadan korur — yarış en fazla bir planın düşmesine mal olur.
-          @event_bus.subscribe(TURN_EVENT, context: @context) do |_payload|
+          # Snapshots run on rubik-kworker; apply-layer hash8 re-validation
+          # drops stale ops cleanly if a turn mutates the window concurrently.
+          tokens = []
+          tokens << [TURN_EVENT, @event_bus.subscribe(TURN_EVENT, context: @context) do |_payload|
             @gate.note_turn!
             next unless auto_enabled?
 
             envelope, = @gate.stage_job(@shell.conversation_history, reason: "turn", forced: false)
             @gate.drop_job(envelope, why: "harness stopped") if envelope && !enqueue_job(envelope)
-          end
-          # A completion refused at teardown drops without gate reconcile —
-          # terminal by design: the session is ending, nothing reads the
-          # gate afterwards.
-          @event_bus.subscribe(COMPLETED_EVENT, context: @context) { |p| enqueue_event(:completed, p) }
-          # Issue #758: the error-paused run parks without a completion —
-          # the same net as :completed, so the gate never reports busy for
-          # a parked run.
-          @event_bus.subscribe(ERROR_PAUSED_EVENT, context: @context) { |p| enqueue_event(:error_paused, p) }
+          end]
+          tokens << [COMPLETED_EVENT, @event_bus.subscribe(COMPLETED_EVENT, context: @context) { |p| enqueue_event(:completed, p) }]
+          # Issue #758: error-paused runs reconcile the gate like completions.
+          tokens << [ERROR_PAUSED_EVENT, @event_bus.subscribe(ERROR_PAUSED_EVENT, context: @context) { |p| enqueue_event(:error_paused, p) }]
+          tokens
+        rescue StandardError
+          unsubscribe_tokens(tokens)
+          raise
+        end
+
+        def unsubscribe_tokens(tokens)
+          return unless tokens && @event_bus.respond_to?(:unsubscribe)
+
+          tokens.reverse_each { |event, token| @event_bus.unsubscribe(event, token) }
         end
 
         def enqueue_job(envelope)

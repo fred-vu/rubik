@@ -82,17 +82,26 @@ module Rubik
                                    "subscriptions live for the process lifetime")
           end
 
-          harness = Harness.new(
-            shell: shell, config: config, event_bus: event_bus,
-            supervisor: supervisor, dmesg: Rubik::Coeffects.get(ctx, Rubik::Coeffects::DMESG),
-            context: child
-          )
-          # Ömür (§2.7): child ctx'in cascade inverse'i worker'ı kapatır.
-          child&.on_dispose { harness.shutdown }
-          harness.start!
-          ctx.provide(Rubik::Coeffects::PRUNER, harness)
-          context_or_manager.reconcile_all if context_or_manager.respond_to?(:reconcile_all)
-          harness
+          provided = false
+          harness = nil
+          begin
+            harness = Harness.new(
+              shell: shell, config: config, event_bus: event_bus,
+              supervisor: supervisor, dmesg: Rubik::Coeffects.get(ctx, Rubik::Coeffects::DMESG),
+              context: child
+            )
+            # Ömür (§2.7): child ctx'in cascade inverse'i worker'ı kapatır.
+            child&.on_dispose { harness.shutdown }
+            harness.start!
+            ctx.provide(Rubik::Coeffects::PRUNER, harness)
+            provided = true
+            context_or_manager.reconcile_all if context_or_manager.respond_to?(:reconcile_all)
+            harness
+          rescue StandardError
+            ctx.unprovide(Rubik::Coeffects::PRUNER) if provided && ctx.respond_to?(:unprovide)
+            child ? child.dispose : harness&.shutdown
+            raise
+          end
         end
       end
     end

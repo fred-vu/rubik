@@ -198,7 +198,10 @@ module Rubik
             return if Support.agent_grant_veto?(ctx)
 
             approval = Support.build_workspace_approval(target_path, ctx, read_write: !is_ro, scope: scope)
-            approval.allow_dir! if approval.trusted?
+            return unless approval.trusted?
+
+            approval.allow_dir!
+            resolve_pending_path_request(ctx, target_path, read_write: !is_ro)
           end
 
           # Thin adapter: trust + mutation + persistence live in
@@ -212,7 +215,10 @@ module Rubik
             return if Support.agent_grant_veto?(ctx)
 
             approval = Support.build_workspace_approval(target_path, ctx, read_write: is_rw, scope: scope)
-            approval.add_root! if approval.trusted?
+            return unless approval.trusted?
+
+            approval.add_root!
+            resolve_pending_path_request(ctx, target_path, read_write: is_rw)
           end
 
           # Thin adapter: mutation + persistence live in WorkspaceApproval.
@@ -268,7 +274,18 @@ module Rubik
             return if Support.agent_grant_veto?(ctx)
 
             approval = Support.build_workspace_approval(target_path, ctx, read_write: mode_rw, scope: scope)
-            approval.allow_dir! if approval.trusted?
+            return unless approval.trusted?
+
+            approval.allow_dir!
+            resolve_pending_path_request(ctx, target_path, read_write: mode_rw)
+          end
+
+          private_class_method def self.resolve_pending_path_request(ctx, target_path, read_write:)
+            log = ctx.pending_path_requests
+            return unless log
+
+            expanded = File.expand_path(target_path, ctx.buffer_manager&.root_dir || Dir.pwd)
+            log.resolve!(path: expanded, scope: read_write ? nil : "ro")
           end
 
           private_class_method def self.handle_request_dir_filing(target, ctx, write_mode:)

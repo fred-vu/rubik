@@ -94,4 +94,45 @@ class TestNoticeRouterFixes < Minitest::Test
     assert lines.first.valid_encoding?, "tool count must be scrubbed before printing"
     assert_includes lines.first, "mcp: server 'srv' ready"
   end
+
+  def test_enqueue_to_active_loop_bounds_subagent_notices_and_retains_tail
+    host = host_double
+    loop_double = LoopDouble.new
+    host.instance_variable_set(:@active_loop, loop_double)
+    router = Rubik::REPL::NoticeRouter.new(host)
+    cap = Rubik::REPL::NoticeRouter::MAX_SUBAGENT_NOTICES
+    total = cap + 25
+
+    (1..total).each do |i|
+      notice = { kind: :message, id: "s#{i}", role: "R", state: "message" }
+      assert router.enqueue_to_active_loop(notice, "notice-#{i}")
+    end
+
+    assert_equal cap, router.subagent_notices.size
+    expected_tail = ((total - cap + 1)..total).map { |i| "notice-#{i}" }
+    assert_equal expected_tail, router.subagent_notices
+  end
+
+  def test_flush_subagent_notices_preserves_order_within_cap
+    host = host_double
+    loop_double = LoopDouble.new
+    host.instance_variable_set(:@active_loop, loop_double)
+    lines = []
+    guard = Object.new
+    guard.define_singleton_method(:print_safe_notice) { |line| lines << line }
+    host.instance_variable_set(:@terminal_guard, guard)
+    router = Rubik::REPL::NoticeRouter.new(host)
+    cap = Rubik::REPL::NoticeRouter::MAX_SUBAGENT_NOTICES
+
+    (1..(cap + 5)).each do |i|
+      router.enqueue_to_active_loop({ kind: :message, id: "s#{i}", role: "R", state: "message" }, "line-#{i}")
+    end
+
+    router.flush_subagent_notices!
+
+    assert_empty router.subagent_notices
+    assert_equal cap, lines.size
+    assert_equal "line-6", lines.first
+    assert_equal "line-#{cap + 5}", lines.last
+  end
 end

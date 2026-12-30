@@ -99,9 +99,14 @@ class TestAstWarmup < Minitest::Test
     @host.define_singleton_method(:join_indexer_safely) do |_timeout = nil|
       @indexer_thread&.alive? ? :timeout : :ok
     end
+    @host.define_singleton_method(:join_indexer_thread) do |thread, _timeout = nil|
+      thread&.alive? ? :timeout : :joined
+    end
 
     first_thr = @host.warm_ast_graph(async: true)
     started.pop
+    # Simulate a thread stuck in an uninterruptible native call that survives kill.
+    first_thr.define_singleton_method(:kill) { self }
 
     second_thr = @host.warm_ast_graph(async: true)
     assert_same first_thr, second_thr, "must not spawn a concurrent warmup thread while previous is alive"
@@ -110,6 +115,42 @@ class TestAstWarmup < Minitest::Test
     release << true
     first_thr.join(1)
     assert_equal [true], observed_tokens, "previous run's cancellation token must remain requested"
+  end
+
+  def test_stop_background_indexer_kills_stuck_thread_and_allows_subsequent_warmup
+    started = Queue.new
+    stuck_queue = Queue.new
+    second_done = Queue.new
+    run_count = 0
+
+    @host.define_singleton_method(:perform_warm_ast_graph) do |stop_token: nil|
+      run_count += 1
+      if run_count == 1
+        started << true
+        stuck_queue.pop # ignores stop_token indefinitely
+      else
+        second_done << stop_token[:requested]
+      end
+    end
+    @host.define_singleton_method(:join_indexer_safely) do |_timeout = nil|
+      @indexer_thread&.alive? ? :timeout : :joined
+    end
+
+    first_thr = @host.warm_ast_graph(async: true)
+    started.pop
+
+    @host.stop_background_indexer
+
+    refute first_thr.alive?, "stuck indexer thread must be terminated on cooperative join timeout"
+    assert_nil @host.indexer_thread, "@indexer_thread must be cleared after escalation"
+    assert_empty @host.instance_variable_get(:@indexer_runs), "@indexer_runs must be emptied after escalation"
+
+    second_thr = @host.warm_ast_graph(async: true)
+    refute_same first_thr, second_thr, "subsequent warmup must spawn a fresh indexer thread"
+    assert_equal false, second_done.pop
+    second_thr.join(1)
+    refute second_thr.alive?
+    assert_equal 2, run_count
   end
 
   def test_perform_warm_ast_graph_skips_cached_added_files_but_retries_failed_and_modified

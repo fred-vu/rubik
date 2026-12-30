@@ -14,6 +14,10 @@ module Rubik
     # Durum Shell'de yaşar (@running, @reline, @input, @output); bu modül
     # yalnızca döngü politikasını kodlar.
     module InputLoop
+      # Issue #1354: bound in-memory Reline history so long REPL sessions do
+      # not grow the global history array without limit.
+      MAX_HISTORY_ENTRIES = 1000
+
       # Opener shape shared by heredoc detection and the paste-burst gate: a
       # pasted `<< EOF` must enter heredoc mode, never join a burst (#684).
       HEREDOC_OPENER = /\A[ \t]*(?:![a-zA-Z0-9_.-]+[ \t]+)?<<[-~]?[ \t]+['"]?([A-Za-z0-9_]+)['"]?[ \t]*\z/
@@ -164,11 +168,7 @@ module Rubik
       # exact same path as a freshly read line (#684).
       def process_accepted_line(line, multiline_buffer, heredoc_delimiter, now)
         # Push non-empty command to history
-        @reline::HISTORY.push(line) if !prompt_grace_interactive? && !line.strip.empty? && line != begin
-          @reline::HISTORY.to_a.last
-        rescue StandardError
-          nil
-        end
+        push_history_entry(line) unless prompt_grace_interactive?
 
         # Plan 109 — reactive wake-up: an empty submitted line while
         # wake-worthy notices are pending becomes the autonomous notice
@@ -364,8 +364,39 @@ module Rubik
           end
           return if outcome == :cancel
         end
-        @reline::HISTORY.push(text) unless text.strip.empty? || @reline::HISTORY.to_a.last == text
+        push_history_entry(text)
         execute_input(text)
+      end
+
+      def push_history_entry(entry)
+        return if entry.nil? || entry.strip.empty?
+
+        history = @reline::HISTORY
+        return if history_last_entry(history) == entry
+
+        history.push(entry)
+        overflow = history.size - max_history_entries
+        history.shift(overflow) if overflow.positive?
+      rescue StandardError
+        nil
+      end
+
+      def history_last_entry(history)
+        history.empty? ? nil : history[-1]
+      rescue StandardError
+        nil
+      end
+
+      def max_history_entries
+        MAX_HISTORY_ENTRIES
+      end
+
+      def clear_input_history
+        return unless @reline&.const_defined?(:HISTORY, false)
+
+        @reline::HISTORY.clear
+      rescue StandardError
+        nil
       end
 
       def read_restored_prompt(prompt)
