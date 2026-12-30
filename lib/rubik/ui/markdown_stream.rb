@@ -172,9 +172,12 @@ module Rubik
       end
 
       def self.windows_color_mode
+        # Match TTY::Color.mode on non-TTY streams so inherited TERM/COLORTERM
+        # (e.g. MSYS2 bash in CI) does not switch Rouge to 256-color output.
+        return 8 unless $stdout.tty?
         return 256 if ENV["COLORTERM"].to_s.match?(/truecolor|24bit/i)
         return 256 if ENV["TERM"].to_s.match?(/256color|truecolor|24bit|direct/i)
-        return 256 if !ENV["WT_SESSION"].to_s.empty? && $stdout.tty?
+        return 256 unless ENV["WT_SESSION"].to_s.empty?
 
         8
       end

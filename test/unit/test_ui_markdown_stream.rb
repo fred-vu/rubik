@@ -583,10 +583,27 @@ class TestUIMarkdownStream < Minitest::Test
     end
     orig_windows = Rubik::Platform.method(:windows?)
     orig_md = Rubik::UI::MarkdownStream.method(:tty_markdown)
+    had_tty_singleton = $stdout.singleton_methods(false).include?(:tty?)
+    orig_tty = $stdout.method(:tty?)
     env_snap = snapshot_env("COLORTERM", "TERM", "WT_SESSION")
     Rubik::UI::MarkdownStream.define_singleton_method(:tty_markdown) { fake_md }
     begin
       Rubik::Platform.define_singleton_method(:windows?) { true }
+      ENV.delete("COLORTERM")
+      ENV.delete("TERM")
+      ENV.delete("WT_SESSION")
+
+      $stdout.define_singleton_method(:tty?) { false }
+      Rubik::UI::MarkdownStream.parse_block_or_fallback("hi")
+      assert_equal({ color: :always, mode: 8 }, seen_opts)
+
+      ENV["COLORTERM"] = "truecolor"
+      ENV["TERM"] = "xterm-256color"
+      ENV["WT_SESSION"] = "session-1"
+      Rubik::UI::MarkdownStream.parse_block_or_fallback("hi")
+      assert_equal({ color: :always, mode: 8 }, seen_opts)
+
+      $stdout.define_singleton_method(:tty?) { true }
       ENV.delete("COLORTERM")
       ENV.delete("TERM")
       ENV.delete("WT_SESSION")
@@ -597,11 +614,26 @@ class TestUIMarkdownStream < Minitest::Test
       Rubik::UI::MarkdownStream.parse_block_or_fallback("hi")
       assert_equal({ color: :always, mode: 256 }, seen_opts)
 
+      ENV.delete("COLORTERM")
+      ENV["TERM"] = "xterm-256color"
+      Rubik::UI::MarkdownStream.parse_block_or_fallback("hi")
+      assert_equal({ color: :always, mode: 256 }, seen_opts)
+
+      ENV.delete("TERM")
+      ENV["WT_SESSION"] = "session-1"
+      Rubik::UI::MarkdownStream.parse_block_or_fallback("hi")
+      assert_equal({ color: :always, mode: 256 }, seen_opts)
+
       Rubik::Platform.define_singleton_method(:windows?) { false }
       Rubik::UI::MarkdownStream.parse_block_or_fallback("hi")
       assert_equal({ color: :always }, seen_opts)
     ensure
       restore_env(env_snap)
+      if had_tty_singleton
+        $stdout.define_singleton_method(:tty?, orig_tty)
+      elsif $stdout.singleton_methods(false).include?(:tty?)
+        $stdout.singleton_class.remove_method(:tty?)
+      end
       Rubik::Platform.define_singleton_method(:windows?, orig_windows)
       Rubik::UI::MarkdownStream.define_singleton_method(:tty_markdown, orig_md)
     end
