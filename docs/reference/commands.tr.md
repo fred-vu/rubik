@@ -256,15 +256,17 @@ Merkezi `rubik://storage` sanal FS-DB'ye kullanıcı tarafı bakış (storage-sh
 
 ### `!prune`
 Yarı deterministik KÖK bağlam budayıcısının kullanıcı yüzeyi (context-pruner 2026-10-09; 2026-10-10'dan beri DEFAULT AÇIK — `subagents.pruner.mode` `auto` / `manual` / `off` kabul eder, eski opt-out `subagents.pruner.enabled false`, operatör-only). `manual` modda otomatik turn sonu tetikleme kapalıdır ancak `!prune` ve `prune_context` görünür ve çalışır durumda kalır; `off` ikisini de kapatır/gizler. Bağlandığında bir LLM "Context Pruner" subagent'ı konuşma penceresi için keep/drop/summarize planı ÖNERİR; harness planı deterministik olarak doğrular (hedef/görev satırları, kararlar ve güncel bağlam her zaman korunur) ve turn sınırında uygular. Komut asla LLM bekletmez.
-- **Sözdizimi:** `!prune [now|status]`
+- **Sözdizimi:** `!prune [now|status|undo]`
 - **Alt komutlar:**
-  - *(boş)* / `status`: pencere tahmini, aşamalı plan durumu, son uygulama makbuzu.
+  - *(boş)* / `status`: pencere tahmini, aşamalı plan durumu, son uygulama makbuzu, geri alınabilir anlık görüntü sayısı.
   - `now` (ayrıca `run`/`force`): zorunlu budama kuyruklar; deterministik asenkron makbuz döner.
+  - `undo`: canlı pencere uygulama sonrasında değişmediyse konuşma penceresini son budama uygulaması öncesindeki anlık görüntüye geri yükler (değiştiyse güvenle reddedilir).
 
 ```bash
 !prune                                       # status ile aynı
 !prune status                                # Window: 27 entries, ~8,400 est. tokens (24% of ceiling)
 !prune now                                   # Prune queued (async): ... applied at the next turn boundary
+!prune undo                                  # Son budama anlık görüntüsünden pencereyi geri yükler
 ```
 
 ---

@@ -33,6 +33,7 @@ module Rubik
 end
 
 require_relative "pruner/rules"
+require_relative "pruner/undo_stack"
 require_relative "pruner/brief"
 require_relative "pruner/gate"
 require_relative "pruner/harness"

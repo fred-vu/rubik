@@ -261,10 +261,12 @@ module Rubik
 
         with_conversation_history_lock do
           Rubik::Storage::Vakanuvis::Orientation.inject_after_compaction!(@conversation_history, @runtime_manager, config: @config)
+          harness.sync_latest_undo_fingerprint!(@conversation_history) if receipt[:undoable]
         end
+        undo_note = receipt[:undoable] ? " Snapshot saved for !prune undo (valid while window is unchanged)." : ""
         line = "[Pruner] Applied staged plan: dropped #{receipt[:dropped]} unit(s), " \
                "summarized #{receipt[:summarized]} (#{receipt[:skipped_stale]} stale op(s) skipped) — " \
-               "window ~#{receipt[:before_tokens]} -> ~#{receipt[:after_tokens]} tokens."
+               "window ~#{receipt[:before_tokens]} -> ~#{receipt[:after_tokens]} tokens.#{undo_note}"
         if @terminal_guard
           @terminal_guard.print_safe_notice(line)
         else

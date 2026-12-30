@@ -5,6 +5,7 @@ require_relative "../../concurrency"
 require_relative "../../events"
 require_relative "../../config_reader"
 require_relative "service"
+require_relative "undo_stack"
 
 module Rubik
   module REPL
@@ -38,7 +39,7 @@ module Rubik
         TYPE_NAME = "pruner"
         PRUNER_ROLE = "Context Pruner"
 
-        attr_reader :shell, :supervisor, :dmesg, :gate
+        attr_reader :shell, :supervisor, :dmesg, :gate, :undo_stack
 
         def initialize(shell:, config: nil, event_bus: nil, supervisor: nil, dmesg: nil, context: nil)
           @shell = shell
@@ -54,6 +55,7 @@ module Rubik
           @worker = nil
           @gate = Gate.new(shell: shell, config: config, supervisor: supervisor, dmesg: dmesg,
                            event_bus: event_bus, ceiling_resolver: method(:resolve_ceiling))
+          @undo_stack = UndoStack.new
         end
 
         # ---- yaşam döngüsü ---------------------------------------------------
@@ -89,12 +91,32 @@ module Rubik
         # Aşamalı planı canlı pencereye uygular; dönüş [yeni_pencere,
         # makbuz] veya nil (plan yok / canlı doğrulama düşürdü).
         def take_applicable_plan!(live_window)
-          @gate.take_staged!(live_window, config: compaction_config)
+          result = @gate.take_staged!(live_window, config: compaction_config)
+          return nil unless result
+
+          candidate, receipt = result
+          @undo_stack.record(before_messages: live_window, after_messages: candidate, receipt: receipt)
+          [candidate, receipt.merge(undoable: true)]
+        end
+
+        def sync_latest_undo_fingerprint!(live_window) = @undo_stack.update_latest_after_fingerprint!(live_window)
+
+        def undo!
+          return { ok: false, reason: :unsupported, message: "Undo unavailable: conversation window cannot be replaced." } unless @shell.respond_to?(:conversation_history=)
+
+          with_window_lock do
+            restored, detail = @undo_stack.pop_if_matching(@shell.conversation_history)
+            return { ok: false, reason: detail, message: UndoStack.rejection_message(detail) } if restored.nil?
+
+            @shell.conversation_history = restored
+            { ok: true, restored_entries: restored.size, remaining_undos: @undo_stack.depth, receipt: detail,
+              message: "Prune undone: restored #{restored.size} entries (#{@undo_stack.depth} undo snapshot(s) remaining)." }
+          end
         end
 
         def status_text
           Rules.status_report(window: @shell.conversation_history, ceiling: resolve_ceiling,
-                              bits: @gate.status_bits, mode: mode)
+                              bits: @gate.status_bits, mode: mode, undo_depth: @undo_stack.depth)
         end
 
         def mode
@@ -241,6 +263,10 @@ module Rubik
         rescue StandardError => e
           Pruner.log_via(@dmesg, :warn, "input ceiling lookup failed (#{e.class}: #{e.message}); prune gate skipped")
           nil
+        end
+
+        def with_window_lock(&)
+          @shell.respond_to?(:notice_router) ? @shell.notice_router.subagent_notices_mutex.synchronize(&) : yield
         end
 
         def fetch_cfg(key, default)

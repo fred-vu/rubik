@@ -139,7 +139,7 @@ module Rubik
           [candidate, receipt]
         end
 
-        def status_report(window:, ceiling:, bits: {}, mode: nil)
+        def status_report(window:, ceiling:, bits: {}, mode: nil, undo_depth: 0)
           est = Text::TokenEstimator.estimate_history(Array(window))
           pct = ceiling&.positive? ? " (#{(est * 100.0 / ceiling).round}% of ceiling)" : ""
           lines = ["Context pruner:",
@@ -153,6 +153,7 @@ module Rubik
             lines << "  staged plan: #{bits[:staged] ? 'waiting for the next turn boundary' : 'none'}"
             lines << "  last receipt: #{bits[:last_receipt] || 'none yet'}"
           end
+          lines << "  undoable snapshots: #{undo_depth}" if undo_depth.positive?
           lines.join("\n")
         end
 

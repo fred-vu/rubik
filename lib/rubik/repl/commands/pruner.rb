@@ -16,7 +16,7 @@ module Rubik
       module Pruner
         extend Base
 
-        USAGE_PRUNE = "Usage: !prune [now|status]"
+        USAGE_PRUNE = "Usage: !prune [now|status|undo]"
 
         def self.register(shell)
           handler = lambda do |args, ctx|
@@ -33,6 +33,8 @@ module Rubik
               ctx.out.puts harness.status_text
             elsif ["now", "run", "force"].include?(sub)
               ctx.out.puts harness.prune(reason: "user")
+            elsif sub == "undo"
+              ctx.out.puts harness.undo![:message]
             else
               ctx.out.puts USAGE_PRUNE
             end
@@ -40,7 +42,7 @@ module Rubik
 
           shell.register_command(
             "prune",
-            description: "Clean the ROOT conversation window via the context pruner (!prune status for details)",
+            description: "Clean the ROOT conversation window via the context pruner (!prune status|now|undo)",
             usage: USAGE_PRUNE,
             audience: :both,
             &handler
