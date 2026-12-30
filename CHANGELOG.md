@@ -6,6 +6,62 @@ commits, 2026-08-23 → 2026-10-09, see `git log`).
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.27.0] - 2026-12-30
+
+A configurable context pruner with undo and safety guardrails, grammar cache
+diagnostics and prefetch tooling, and subagent lifecycle events, alongside a
+broad performance and Windows/console reliability wave.
+
+### Added
+
+- **Configurable pruner with undo and guardrails:** `subagents.pruner.mode`
+  (`auto`/`manual`/`off`, preserving `enabled: false`), typed schema definitions
+  with cross-field validation (`0 < target_ratio < trigger_ratio <= 1`), and
+  `RUBIK_SUBAGENTS_PRUNER_*` env overrides. Bounded thread-safe `UndoStack`
+  deep-clones window snapshots, fingerprints canonical windows with SHA-256,
+  rejects stale windows, and exposes LIFO chained undo via `!prune undo`.
+  Multi-op plans enforce a 50% drop-fraction cap, and shipped defaults are
+  retuned for long-running sessions (`trigger_ratio: 0.75`,
+  `target_ratio: 0.55`, `min_turns_between: 10`, `max_steps: 8`,
+  `context.preserve_last_n: 12`) (1331, 1332, 1333, 1334, 1335, 1336).
+- **Grammar cache diagnostics and prefetch CLI:** zero-network `rubik doctor`,
+  `rubik grammars prefetch` / `status`, `rake gem:install_local` /
+  `gem:check_grammars`, configurable `ast.grammar_download_timeout_seconds`
+  (default 300s) with cache-first lookup, and actionable
+  `TreeSitterLanguagePack::DownloadError` remediation (1328, 1329).
+- **Subagent lifecycle events and Loop hook:** `SUBAGENT_STARTED` /
+  `SUBAGENT_STATE_CHANGED` events emitted outside locks with
+  `subsystem: :subagent` metadata, excluded from notice/wake kinds so they
+  never trigger autonomous maestro turns; optional `on_run_ready:` callable on
+  `Orchestrator::Loop#run` invoked after history initialization and before
+  step 1 notice draining (1312, 1313).
+
+### Performance
+
+- **Boot, warmup, and indexing:** skip already-indexed files in `sync_roots`
+  and AST warmup, reuse a lazy `PromptEnvSnapshot` across
+  `Loop#run` prompt rendering and fingerprinting, add a `running_languages`
+  fast path for LSP prompt building, build `Orientation` outside the
+  conversation history lock, and dedupe PATH entries in `Platform.which`.
+
+### Fixed
+
+- **Security parser and shell classifiers:** bounded monotonic exponential
+  backoff (15s → 30s → 60s) via `ParserFailureCache` with stop-retry guidance,
+  `pwsh`/`powershell` shell-hint normalization, nil-parser guards, and
+  PowerShell classifier parity coverage (1330).
+- **Windows and console reliability:** guard the child-process spawn boundary
+  with `Platform::Spawn` and actionable `SpawnError` + stderr tail, wrap
+  console I/O with `ConsoleIoErrors`, handle transient console `EBADF` and
+  `CONIN$` prompt-grace polling, gate Windows color-mode detection on stdout
+  TTY and strip Rouge's trailing 256-color line, and post subagent/prompt
+  events non-blockingly (1307, 1308, 1321, PR #1309).
+- **Subagent defaults:** align `subagents.auto_apply_buffer` with the
+  `AutoApply` default (`false`) so staged subagent edits are not silently
+  flushed to disk (1308).
+- **Docs deploy trigger:** CI docs-site deployment now also fires when the
+  version file changes.
+
 ## [0.26.0] - 2026-12-29
 
 Block-buffered full Markdown rendering in the live chat stream, GFM
@@ -2948,7 +3004,8 @@ installation section.
 - Context: serialized index mutations, snapshot-outside-lock reconcile,
   streaming-first truncation.
 
-[Unreleased]: https://github.com/ozgurulukir/rubik/compare/v0.26.0...HEAD
+[Unreleased]: https://github.com/ozgurulukir/rubik/compare/v0.27.0...HEAD
+[0.27.0]: https://github.com/ozgurulukir/rubik/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/ozgurulukir/rubik/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/ozgurulukir/rubik/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/ozgurulukir/rubik/compare/v0.23.0...v0.24.0
