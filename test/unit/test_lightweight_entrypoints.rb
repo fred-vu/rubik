@@ -19,7 +19,9 @@ class TestLightweightEntrypoints < Minitest::Test
       forbidden: ["storage", "buffer", "tools", "repl", "orchestrator", "llm", "prompt", "runtime", "lsp", "plugin", "ui"],
       # 55 -> 56: lib/rubik/platform/spawn.rb (issue #1307) is eagerly required by platform.rb,
       # which rubik/security transitively requires. Flat +1 -- spawn.rb pulls no new files.
-      max_files: 56
+      # 56 -> 57: lib/rubik/ast/parser_failure_cache.rb (issue #1330) is extracted from
+      # treesitter_extractor.rb (required by security classifiers). Flat +1 -- pulls no new files.
+      max_files: 57
     },
     "rubik/config" => {
       allowed: ["config", "platform", "core"],
