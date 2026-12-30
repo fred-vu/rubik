@@ -52,8 +52,8 @@ module Rubik
         harness = service(:pruner, @harness)
         unless harness
           return ToolOutput.error("Context pruner is not available: disabled by config " \
-                                  "(subagents.pruner.enabled=false) or the harness is not wired " \
-                                  "(the startup warning / dmesg has the cause).")
+                                  "(subagents.pruner.mode=off or subagents.pruner.enabled=false) " \
+                                  "or the harness is not wired (the startup warning / dmesg has the cause).")
         end
 
         begin

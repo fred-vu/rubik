@@ -143,4 +143,122 @@ class TestPrunerService < Minitest::Test
     remove_temp_dir(temp_root) if temp_root
     remove_temp_dir(temp_home) if temp_home
   end
+
+  def test_effective_mode_matrix_and_backward_compatibility
+    svc = Rubik::REPL::Pruner::Service
+    assert_equal "auto", svc.effective_mode(nil)
+    assert_equal "auto", svc.effective_mode({ "subagents" => { "pruner" => { "mode" => "auto", "enabled" => true } } })
+    assert_equal "off", svc.effective_mode({ "subagents" => { "pruner" => { "mode" => "auto", "enabled" => false } } })
+    assert_equal "manual", svc.effective_mode({ "subagents" => { "pruner" => { "mode" => "manual", "enabled" => true } } })
+    assert_equal "manual", svc.effective_mode({ "subagents" => { "pruner" => { "mode" => "manual", "enabled" => false } } })
+    assert_equal "off", svc.effective_mode({ "subagents" => { "pruner" => { "mode" => "off", "enabled" => true } } })
+    assert_equal "off", svc.effective_mode({ "subagents" => { "pruner" => { "mode" => "off", "enabled" => false } } })
+
+    assert svc.auto_enabled?({ "subagents" => { "pruner" => { "mode" => "auto", "enabled" => true } } })
+    refute svc.auto_enabled?({ "subagents" => { "pruner" => { "mode" => "manual", "enabled" => true } } })
+    assert svc.enabled?({ "subagents" => { "pruner" => { "mode" => "manual", "enabled" => true } } })
+    assert svc.enabled?({ "subagents" => { "pruner" => { "mode" => "manual", "enabled" => false } } })
+    refute svc.enabled?({ "subagents" => { "pruner" => { "mode" => "off", "enabled" => true } } })
+    refute svc.enabled?({ "subagents" => { "pruner" => { "mode" => "auto", "enabled" => false } } })
+  end
+
+  def test_manual_mode_binds_skips_auto_trigger_and_allows_manual_prune
+    subscribers = Hash.new { |h, k| h[k] = [] }
+    bus = Object.new
+    bus.define_singleton_method(:subscribe) { |name, **_kwargs, &blk| subscribers[name] << blk }
+
+    spec = { "provider" => "fake", "name" => "m1" }
+    reg = Object.new
+    reg.define_singleton_method(:effective_input_limit_for) { |_p, _n| 100 }
+    shell = Struct.new(:conversation_history, :current_model_spec, :llm_registry).new(
+      Array.new(10) { { role: "user", content: "x" * 200 } }, spec, reg
+    )
+
+    cfg = { "subagents" => { "pruner" => { "mode" => "manual", "enabled" => false } } }
+    ctx = wired_ctx(shell: shell)
+    harness = Rubik::REPL::Pruner::Service.bind(ctx, config: cfg, event_bus: bus)
+    assert_instance_of Rubik::REPL::Pruner::Harness, harness
+    assert_equal harness, ctx.get(Rubik::Coeffects::PRUNER)
+    assert_equal "manual", harness.mode
+    refute_predicate harness, :auto_enabled?
+    assert_includes harness.status_text, "mode: manual"
+
+    # Turn finished must NOT stage an automatic prune job in manual mode.
+    subscribers[:turn_finished].each { |blk| blk.call({}) }
+    refute harness.gate.status_bits[:in_flight], "manual mode must not auto-trigger on turn_finished"
+
+    # Explicit manual prune MUST still queue a job.
+    receipt = harness.prune(reason: "user")
+    assert_includes receipt, "Prune queued (async)"
+    ctx.dispose
+  end
+
+  def test_off_mode_does_not_bind_even_when_enabled_is_true
+    cfg = { "subagents" => { "pruner" => { "mode" => "off", "enabled" => true } } }
+    assert_nil Rubik::REPL::Pruner::Service.bind(wired_ctx, config: cfg, event_bus: SpyBus.new)
+  end
+
+  def test_mode_schema_validation_and_env_override
+    snapshot = snapshot_env("RUBIK_SUBAGENTS_PRUNER_MODE")
+    temp_root = Dir.mktmpdir("rubik-pruner-mode-root-")
+    temp_home = Dir.mktmpdir("rubik-pruner-mode-home-")
+
+    cfg = Rubik::Config.new(root_dir: temp_root, home_dir: temp_home)
+    assert_equal "auto", Rubik::Config.get(cfg, "subagents.pruner.mode")
+    ["auto", "manual", "off"].each do |m|
+      cfg.set("subagents.pruner.mode", m, persist: false)
+      assert_equal m, Rubik::Config.get(cfg, "subagents.pruner.mode")
+    end
+    assert_raises(ArgumentError) { cfg.set("subagents.pruner.mode", "bogus", persist: false) }
+
+    ENV["RUBIK_SUBAGENTS_PRUNER_MODE"] = "manual"
+    env_cfg = Rubik::Config.new(root_dir: temp_root, home_dir: temp_home)
+    assert_equal "manual", Rubik::Config.get(env_cfg, "subagents.pruner.mode")
+    assert_equal "manual", Rubik::REPL::Pruner::Service.effective_mode(env_cfg)
+
+    ENV["RUBIK_SUBAGENTS_PRUNER_MODE"] = "invalid"
+    bad_env_cfg = Rubik::Config.new(root_dir: temp_root, home_dir: temp_home)
+    assert_equal "auto", Rubik::Config.get(bad_env_cfg, "subagents.pruner.mode")
+    assert(bad_env_cfg.warnings.any? { |w| w.include?("subagents.pruner.mode") })
+  ensure
+    restore_env(snapshot)
+    remove_temp_dir(temp_root) if temp_root
+    remove_temp_dir(temp_home) if temp_home
+  end
+
+  def test_unbound_message_matches_disable_cause_and_suggestions_reenable
+    svc = Rubik::REPL::Pruner::Service
+    cmd = Rubik::REPL::Commands::Pruner
+    ctx_for = ->(cfg) { Struct.new(:config).new(cfg) }
+
+    # 1. Explicit mode: "off" with enabled: true
+    mode_off_cfg = { "subagents" => { "pruner" => { "mode" => "off", "enabled" => true } } }
+    msg_mode_off = cmd.unbound_message(ctx_for.call(mode_off_cfg))
+    assert_includes msg_mode_off, "!config set subagents.pruner.mode auto (or manual)"
+    assert_equal "auto", svc.effective_mode({ "subagents" => { "pruner" => { "mode" => "auto", "enabled" => true } } })
+    assert_equal "manual", svc.effective_mode({ "subagents" => { "pruner" => { "mode" => "manual", "enabled" => true } } })
+
+    # 2. Legacy enabled: false with mode: "auto" (default)
+    legacy_off_cfg = { "subagents" => { "pruner" => { "mode" => "auto", "enabled" => false } } }
+    msg_legacy_off = cmd.unbound_message(ctx_for.call(legacy_off_cfg))
+    assert_includes msg_legacy_off, "!config set subagents.pruner.enabled true"
+    assert_includes msg_legacy_off, "!config set subagents.pruner.mode manual"
+    refute_includes msg_legacy_off, "!config set subagents.pruner.mode auto"
+    assert_equal "auto", svc.effective_mode({ "subagents" => { "pruner" => { "mode" => "auto", "enabled" => true } } })
+    assert_equal "manual", svc.effective_mode({ "subagents" => { "pruner" => { "mode" => "manual", "enabled" => false } } })
+
+    # 3. Both mode: "off" and enabled: false
+    both_off_cfg = { "subagents" => { "pruner" => { "mode" => "off", "enabled" => false } } }
+    msg_both_off = cmd.unbound_message(ctx_for.call(both_off_cfg))
+    assert_includes msg_both_off, "!config set subagents.pruner.mode auto"
+    assert_includes msg_both_off, "!config set subagents.pruner.enabled true"
+    assert_includes msg_both_off, "!config set subagents.pruner.mode manual"
+    assert_equal "auto", svc.effective_mode({ "subagents" => { "pruner" => { "mode" => "auto", "enabled" => true } } })
+    assert_equal "manual", svc.effective_mode({ "subagents" => { "pruner" => { "mode" => "manual", "enabled" => false } } })
+
+    # 4. Enabled but unbound
+    enabled_unbound_cfg = { "subagents" => { "pruner" => { "mode" => "manual", "enabled" => false } } }
+    msg_unbound = cmd.unbound_message(ctx_for.call(enabled_unbound_cfg))
+    assert_includes msg_unbound, "ENABLED but did not bind (mode: manual"
+  end
 end

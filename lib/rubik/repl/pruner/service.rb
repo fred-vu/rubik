@@ -10,11 +10,15 @@ module Rubik
       # 2'den çözülebilir olmalı): budayıcı açıksa Harness kurulur, kendi
       # child ctx'inde yaşar (abonelik geri alımları orada), PRUNER
       # coeffect'i köke sağlanır (prune_context aracı buradan çözer;
-      # apply_staged_prune_plan! da). Kapalıysa
-      # (subagents.pruner.enabled=false — opt-out) nil döner: budayıcı
+      # apply_staged_prune_plan! da). Kapalıysa (mode="off" veya
+      # legacy subagents.pruner.enabled=false) nil döner: budayıcı
       # yok, araç REQUIRES karşılanmaz ve model yüzünde görünmez, REPL
-      # komutu dürüstçe kapalı der.
+      # komutu dürüstçe kapalı der. mode="manual" iken Harness bağlanır
+      # (prune_context ve !prune görünür/çalışır), otomatik turn
+      # tetikleyicisi devre dışıdır.
       module Service
+        MODES = ["auto", "manual", "off"].freeze
+
         module_function
 
         # Test zırhı (vakanüvis emsali): RUBIK_TEST=1 ortamında budayıcı
@@ -22,10 +26,36 @@ module Rubik
         # doğumlarıyla yarışmasın. RUBIK_PRUNER_FORCE=1 zırhı kaldırır
         # (budayıcının kendi testleri). Knob varsayılanı ON'dur (2026-10-10);
         # zırh yalnızca süit içi davranışı sabitler.
-        def enabled?(config = nil)
-          return false if ENV["RUBIK_TEST"] == "1" && ENV["RUBIK_PRUNER_FORCE"] != "1"
+        def test_armored?
+          ENV["RUBIK_TEST"] == "1" && ENV["RUBIK_PRUNER_FORCE"] != "1"
+        end
 
-          Rubik::Config.get(config, "subagents.pruner.enabled", true)
+        # Etkin mod çözümlemesi ("auto" | "manual" | "off"):
+        # - mode: "off"    -> "off" (aracı ve !prune'u gizler, auto kapalı)
+        # - mode: "manual" -> "manual" (aracı ve !prune'u tutar, auto kapalı;
+        #                     enabled: false ile birlikte bile açıkça manual)
+        # - mode: "auto"   -> enabled == false ise "off" (geriye dönük
+        #                     uyumluluk), değilse "auto"
+        def effective_mode(config = nil)
+          raw_mode = Rubik::Config.get(config, "subagents.pruner.mode", "auto")
+          mode = raw_mode.nil? ? "auto" : raw_mode.to_s.strip.downcase
+          return "off" if mode == "off"
+          return "manual" if mode == "manual"
+
+          enabled = Rubik::Config.get(config, "subagents.pruner.enabled", true)
+          enabled ? "auto" : "off"
+        end
+
+        def enabled?(config = nil)
+          return false if test_armored?
+
+          effective_mode(config) != "off"
+        end
+
+        def auto_enabled?(config = nil)
+          return false if test_armored?
+
+          effective_mode(config) == "auto"
         end
 
         def bind(context_or_manager, config: nil, event_bus: nil)

@@ -1068,12 +1068,17 @@ subagents:
   # Context pruner (repl/pruner, 2026-10-09) — semi-deterministic ROOT
   # conversation-window cleanup (LLM proposes a keep/drop/summarize plan;
   # the harness validates it deterministically and applies it at the next
-  # turn boundary). DEFAULT ON (2026-10-10; opt-out: enabled: false —
-  # kill-switch); the subagents.pruner.* family inherits the operator-only
-  # subagents.* rule. The deterministic compaction stack stays the safety
-  # net and subagent channels are never managed here:
-  #   enabled          : bind the pruner harness (reveals the prune_context
-  #                      tool and the !prune command)
+  # turn boundary). DEFAULT ON (2026-10-10; mode: "auto" | "manual" | "off",
+  # legacy kill-switch: enabled: false); the subagents.pruner.* family
+  # inherits the operator-only subagents.* rule. The deterministic compaction
+  # stack stays the safety net and subagent channels are never managed here:
+  #   enabled          : legacy boolean switch; enabled: false acts as
+  #                      mode: "off" when mode is left at its default "auto"
+  #   mode             : "auto" (bind harness + auto-fire on turn end),
+  #                      "manual" (bind harness + keep prune_context and !prune
+  #                      visible/working, disable auto-fire; overrides
+  #                      enabled: false), or "off" (hide prune_context,
+  #                      disable !prune and auto-fire regardless of enabled)
   #   trigger_ratio    : auto-fire once the post-turn window estimate reaches
   #                      this share of the effective input ceiling (earlier
   #                      than the blind 0.85 trim so semantic compression
@@ -1085,6 +1090,7 @@ subagents:
   #   min_turns_between: auto-trigger rate limit (turns)
   pruner:
     enabled: true
+    mode: auto
     trigger_ratio: 0.6
     target_ratio: 0.35
     max_steps: 16

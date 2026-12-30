@@ -3,6 +3,7 @@
 require_relative "base"
 require_relative "../../coeffects"
 require_relative "../../config_reader"
+require_relative "../pruner/service"
 
 module Rubik
   module REPL
@@ -55,17 +56,31 @@ module Rubik
         # ikincisi ayarı zaten açık olan operatörü sonsuz "enable et" döngüsüne
         # sokardı — teşhis (boot warn + dmesg) adı adına söylenir.
         def self.unbound_message(ctx)
-          knob = begin
-            Rubik::Config.get(ctx.config, "subagents.pruner.enabled", true)
+          mode, raw_mode, enabled = begin
+            cfg = ctx.config
+            raw = Rubik::Config.get(cfg, "subagents.pruner.mode", "auto")
+            norm_raw = raw.nil? ? "auto" : raw.to_s.strip.downcase
+            en = Rubik::Config.get(cfg, "subagents.pruner.enabled", true)
+            [Rubik::REPL::Pruner::Service.effective_mode(cfg), norm_raw, en]
           rescue StandardError
-            true
+            ["auto", "auto", true]
           end
-          if knob == true
-            "Context pruner is ENABLED but did not bind (boot-order gap or missing supervisor — see the " \
-              "startup warning / dmesg). Fix the reported cause and restart the session."
+          if mode == "off"
+            if raw_mode == "off" && !enabled
+              "Context pruner is off (mode: off, enabled: false). An operator can re-enable it with: " \
+                "!config set subagents.pruner.mode auto and !config set subagents.pruner.enabled true " \
+                "(or !config set subagents.pruner.mode manual for manual-only) [--project|--global], then restart the session."
+            elsif raw_mode == "off"
+              "Context pruner is off (explicit opt-out). An operator can re-enable it with: " \
+                "!config set subagents.pruner.mode auto (or manual) [--project|--global], then restart the session."
+            else
+              "Context pruner is off (subagents.pruner.enabled is false). An operator can re-enable it with: " \
+                "!config set subagents.pruner.enabled true (for auto) or !config set subagents.pruner.mode manual " \
+                "(for manual-only) [--project|--global], then restart the session."
+            end
           else
-            "Context pruner is off (explicit opt-out). An operator can re-enable it with: " \
-              "!config set subagents.pruner.enabled true [--project|--global], then restart the session."
+            "Context pruner is ENABLED but did not bind (mode: #{mode}; boot-order gap or missing supervisor — see the " \
+              "startup warning / dmesg). Fix the reported cause and restart the session."
           end
         end
       end

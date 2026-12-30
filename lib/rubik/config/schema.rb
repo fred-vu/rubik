@@ -204,6 +204,7 @@ module Rubik
         "subagents.vakanuvis.retention" => { type: :enum, allowed: ["supersede", "purge"] },
         "subagents.vakanuvis.model" => { type: :string, nullable: true },
         "subagents.pruner.enabled" => { type: :boolean },
+        "subagents.pruner.mode" => { type: :enum, allowed: ["auto", "manual", "off"] },
         # Issue #1331: typed bounds and cross-field invariant (0 < target_ratio < trigger_ratio <= 1).
         "subagents.pruner.trigger_ratio" => { type: :float, min: 0.0, min_exclusive: true, max: 1.0 },
         "subagents.pruner.target_ratio" => { type: :float, min: 0.0, min_exclusive: true, max: 1.0, max_exclusive: true },

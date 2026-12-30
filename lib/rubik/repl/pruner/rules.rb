@@ -139,12 +139,13 @@ module Rubik
           [candidate, receipt]
         end
 
-        def status_report(window:, ceiling:, bits: {})
+        def status_report(window:, ceiling:, bits: {}, mode: nil)
           est = Text::TokenEstimator.estimate_history(Array(window))
           pct = ceiling&.positive? ? " (#{(est * 100.0 / ceiling).round}% of ceiling)" : ""
           lines = ["Context pruner:",
+                   ("  mode: #{mode}" if mode),
                    "  window: #{Array(window).size} entries, ~#{est} est. tokens#{pct}",
-                   "  ceiling: #{ceiling || 'unknown'}"]
+                   "  ceiling: #{ceiling || 'unknown'}"].compact
           if bits.empty?
             lines << "  gate: idle"
           else

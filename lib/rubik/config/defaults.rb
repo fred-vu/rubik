@@ -211,11 +211,13 @@ module Rubik
             "orientation_max_topics" => 10
           },
           # Pruner (repl/pruner): yarı deterministik KÖK pencere temizleyicisi, DEFAULT ON (kullanıcı kararı
-          # 2026-10-10; kill-switch: enabled=false). trigger_ratio: tahmini girdi tavanının bu oranında LLM
-          # budayıcı doğar (kör trim'den ÖNCE anlamsal sıkıştırma); target_ratio: plan sadece sonuca sığıyorsa
-          # uygulanır; max_steps/model: budayıcı bütçesi (nil = root provider); min_turns_between: doğum sınırlayıcısı.
+          # 2026-10-10; mode: "auto" | "manual" | "off", legacy kill-switch: enabled=false). trigger_ratio: tahmini
+          # girdi tavanının bu oranında LLM budayıcı doğar (kör trim'den ÖNCE anlamsal sıkıştırma); target_ratio:
+          # plan sadece sonuca sığıyorsa uygulanır; max_steps/model: budayıcı bütçesi (nil = root provider);
+          # min_turns_between: doğum sınırlayıcısı.
           "pruner" => {
             "enabled" => true,
+            "mode" => "auto",
             "trigger_ratio" => 0.6,
             "target_ratio" => 0.35,
             "max_steps" => 16,

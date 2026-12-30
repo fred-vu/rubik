@@ -4,6 +4,7 @@ require "monitor"
 require_relative "../../concurrency"
 require_relative "../../events"
 require_relative "../../config_reader"
+require_relative "service"
 
 module Rubik
   module REPL
@@ -93,7 +94,15 @@ module Rubik
 
         def status_text
           Rules.status_report(window: @shell.conversation_history, ceiling: resolve_ceiling,
-                              bits: @gate.status_bits)
+                              bits: @gate.status_bits, mode: mode)
+        end
+
+        def mode
+          Service.effective_mode(@config)
+        end
+
+        def auto_enabled?
+          mode == "auto"
         end
 
         # ---- olay giriş kapısı ----------------------------------------------
@@ -123,6 +132,8 @@ module Rubik
           # bozulmadan korur — yarış en fazla bir planın düşmesine mal olur.
           @event_bus.subscribe(TURN_EVENT, context: @context) do |_payload|
             @gate.note_turn!
+            next unless auto_enabled?
+
             envelope, = @gate.stage_job(@shell.conversation_history, reason: "turn", forced: false)
             @gate.drop_job(envelope, why: "harness stopped") if envelope && !enqueue_job(envelope)
           end
