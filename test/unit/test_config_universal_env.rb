@@ -81,6 +81,37 @@ class TestConfigUniversalEnv < Minitest::Test
     end
   end
 
+  def test_pruner_env_vars_coerce_and_override_defaults
+    keys = [
+      "RUBIK_SUBAGENTS_PRUNER_ENABLED",
+      "RUBIK_SUBAGENTS_PRUNER_TRIGGER_RATIO",
+      "RUBIK_SUBAGENTS_PRUNER_TARGET_RATIO",
+      "RUBIK_SUBAGENTS_PRUNER_MAX_STEPS",
+      "RUBIK_SUBAGENTS_PRUNER_MIN_TURNS_BETWEEN",
+      "RUBIK_SUBAGENTS_PRUNER_MODEL"
+    ]
+    snapshot = snapshot_env(*keys)
+    ENV["RUBIK_SUBAGENTS_PRUNER_ENABLED"] = "false"
+    ENV["RUBIK_SUBAGENTS_PRUNER_TRIGGER_RATIO"] = "0.75"
+    ENV["RUBIK_SUBAGENTS_PRUNER_TARGET_RATIO"] = "0.4"
+    ENV["RUBIK_SUBAGENTS_PRUNER_MAX_STEPS"] = "24"
+    ENV["RUBIK_SUBAGENTS_PRUNER_MIN_TURNS_BETWEEN"] = "3"
+    ENV["RUBIK_SUBAGENTS_PRUNER_MODEL"] = "fast-pruner"
+
+    config = Rubik::Config.new(root_dir: @temp_root, home_dir: @temp_home)
+    assert_equal false, config.fetch("subagents.pruner.enabled")
+    assert_in_delta 0.75, config.fetch("subagents.pruner.trigger_ratio")
+    assert_in_delta 0.4, config.fetch("subagents.pruner.target_ratio")
+    assert_equal 24, config.fetch("subagents.pruner.max_steps")
+    assert_instance_of Integer, config.fetch("subagents.pruner.max_steps")
+    assert_equal 3, config.fetch("subagents.pruner.min_turns_between")
+    assert_instance_of Integer, config.fetch("subagents.pruner.min_turns_between")
+    assert_equal "fast-pruner", config.fetch("subagents.pruner.model")
+    assert_empty config.warnings.grep(/Ignoring invalid environment|target_ratio/)
+  ensure
+    restore_env(snapshot)
+  end
+
   def test_universal_env_loader_resolves_dotted_keys
     simulated_env = {
       "RUBIK_LLM_STREAM" => "false",

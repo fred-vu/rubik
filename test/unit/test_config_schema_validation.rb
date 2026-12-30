@@ -369,6 +369,156 @@ class TestConfigSchemaValidation < Minitest::Test
     FileUtils.remove_entry(temp_home)
   end
 
+  def test_pruner_schema_definitions_cover_all_typed_defaults
+    defs = Rubik::Config::Schema::DEFINITIONS
+    assert_equal({ type: :boolean }, defs["subagents.pruner.enabled"])
+    assert_equal({ type: :float, min: 0.0, min_exclusive: true, max: 1.0 }, defs["subagents.pruner.trigger_ratio"])
+    assert_equal({ type: :float, min: 0.0, min_exclusive: true, max: 1.0, max_exclusive: true }, defs["subagents.pruner.target_ratio"])
+    assert_equal({ type: :integer, min: 1, max: 1000 }, defs["subagents.pruner.max_steps"])
+    assert_equal({ type: :integer, min: 0, max: 1000 }, defs["subagents.pruner.min_turns_between"])
+    assert_equal({ type: :string, nullable: true }, defs["subagents.pruner.model"])
+  end
+
+  def test_pruner_field_bounds_and_types_validate_strictly
+    schema = Rubik::Config::Schema
+
+    assert schema.validate_value!("subagents.pruner.trigger_ratio", 0.6, strict: true)
+    assert schema.validate_value!("subagents.pruner.trigger_ratio", 1.0, strict: true)
+    assert schema.validate_value!("subagents.pruner.target_ratio", 0.35, strict: true)
+    assert schema.validate_value!("subagents.pruner.max_steps", 16, strict: true)
+    assert schema.validate_value!("subagents.pruner.min_turns_between", 0, strict: true)
+    assert schema.validate_value!("subagents.pruner.min_turns_between", 5, strict: true)
+    assert schema.validate_value!("subagents.pruner.model", nil, strict: true)
+    assert schema.validate_value!("subagents.pruner.model", "fast-model", strict: true)
+
+    err = assert_raises(ArgumentError) { schema.validate_value!("subagents.pruner.trigger_ratio", 0.0, strict: true) }
+    assert_includes err.message, "> 0.0 and <= 1.0"
+    err = assert_raises(ArgumentError) { schema.validate_value!("subagents.pruner.trigger_ratio", -0.1, strict: true) }
+    assert_includes err.message, "subagents.pruner.trigger_ratio"
+    err = assert_raises(ArgumentError) { schema.validate_value!("subagents.pruner.trigger_ratio", 1.01, strict: true) }
+    assert_includes err.message, "subagents.pruner.trigger_ratio"
+
+    err = assert_raises(ArgumentError) { schema.validate_value!("subagents.pruner.target_ratio", 0.0, strict: true) }
+    assert_includes err.message, "> 0.0 and < 1.0"
+    err = assert_raises(ArgumentError) { schema.validate_value!("subagents.pruner.target_ratio", 1.0, strict: true) }
+    assert_includes err.message, "> 0.0 and < 1.0"
+
+    { "subagents.pruner.max_steps" => [0, -1, 1001, "abc"],
+      "subagents.pruner.min_turns_between" => [-1, 1001, "abc"],
+      "subagents.pruner.model" => [42, true] }.each do |key, bad_values|
+      bad_values.each do |bad|
+        err = assert_raises(ArgumentError) { schema.validate_value!(key, bad, strict: true) }
+        assert_includes err.message, key
+      end
+    end
+  end
+
+  def test_pruner_cross_field_ratio_validation
+    schema = Rubik::Config::Schema
+
+    assert schema.validate_cross_field!({ "subagents" => { "pruner" => { "target_ratio" => 0.35, "trigger_ratio" => 0.6 } } }, strict: true)
+    assert schema.validate_cross_field!({ "subagents" => { "pruner" => { "target_ratio" => 0.5, "trigger_ratio" => 1.0 } } }, strict: true)
+
+    [
+      [0.6, 0.6],
+      [0.7, 0.6],
+      [0.0, 0.6],
+      [0.3, 0.0],
+      [0.3, 1.2]
+    ].each do |target, trigger|
+      cfg = { "subagents" => { "pruner" => { "target_ratio" => target, "trigger_ratio" => trigger } } }
+      refute schema.validate_cross_field!(cfg, strict: false)
+      err = assert_raises(ArgumentError) { schema.validate_cross_field!(cfg, strict: true) }
+      assert_includes err.message, "0 < target_ratio < trigger_ratio <= 1"
+    end
+  end
+
+  def test_pruner_config_set_and_scoped_enforce_cross_field_invariant
+    temp_dir = Dir.mktmpdir
+    temp_home = Dir.mktmpdir
+    config = Rubik::Config.new(root_dir: temp_dir, home_dir: temp_home)
+
+    # Partial overrides that violate default sibling ratio are rejected atomically.
+    err = assert_raises(ArgumentError) { config.set("subagents.pruner.target_ratio", 0.6, persist: false) }
+    assert_includes err.message, "0 < target_ratio < trigger_ratio <= 1"
+    assert_in_delta 0.35, config.fetch("subagents.pruner.target_ratio")
+
+    err = assert_raises(ArgumentError) { config.set("subagents.pruner.trigger_ratio", 0.3, persist: false) }
+    assert_includes err.message, "0 < target_ratio < trigger_ratio <= 1"
+    assert_in_delta 0.6, config.fetch("subagents.pruner.trigger_ratio")
+
+    # Partial hash override rejected; valid paired hash override succeeds.
+    assert_raises(ArgumentError) { config.set("subagents.pruner", { "target_ratio" => 0.7 }, persist: false) }
+    assert_raises(ArgumentError) { config.set("subagents.pruner", { "target_ratio" => 0.8, "trigger_ratio" => 0.5 }, persist: false) }
+    config.set("subagents.pruner", { "target_ratio" => 0.5, "trigger_ratio" => 0.8 }, persist: false)
+    assert_in_delta 0.5, config.fetch("subagents.pruner.target_ratio")
+    assert_in_delta 0.8, config.fetch("subagents.pruner.trigger_ratio")
+
+    # Scoped child rejects invalid partial/paired overrides and allows valid pairs in any key order.
+    assert_raises(ArgumentError) { config.extend("subagents.pruner.target_ratio" => 0.9) }
+    scoped = config.extend("subagents.pruner.target_ratio" => 0.7, "subagents.pruner.trigger_ratio" => 0.9)
+    assert_in_delta 0.7, scoped.fetch("subagents.pruner.target_ratio")
+    assert_in_delta 0.9, scoped.fetch("subagents.pruner.trigger_ratio")
+  ensure
+    remove_temp_dir(temp_dir)
+    remove_temp_dir(temp_home)
+  end
+
+  def test_pruner_invalid_cross_field_file_config_warns_and_resets_ratios
+    temp_dir = Dir.mktmpdir
+    temp_home = Dir.mktmpdir
+    config_path = File.join(temp_home, ".rubik", "config.yml")
+    FileUtils.mkdir_p(File.dirname(config_path))
+    File.binwrite(config_path, <<~YAML)
+      ui:
+        color: never
+      subagents:
+        pruner:
+          trigger_ratio: 0.5
+          target_ratio: 0.7
+    YAML
+
+    config = Rubik::Config.new(root_dir: temp_dir, home_dir: temp_home)
+    assert_in_delta 0.6, config.fetch("subagents.pruner.trigger_ratio")
+    assert_in_delta 0.35, config.fetch("subagents.pruner.target_ratio")
+    assert(config.warnings.any? { |w| w.include?("0 < target_ratio < trigger_ratio <= 1") })
+
+    # Deleting an unrelated key recomputes @data from layers; invalid ratios
+    # must have been stripped from the layers so they are not resurrected.
+    config.delete("ui.color", persist: false)
+    assert_in_delta 0.6, config.fetch("subagents.pruner.trigger_ratio")
+    assert_in_delta 0.35, config.fetch("subagents.pruner.target_ratio")
+  ensure
+    remove_temp_dir(temp_dir)
+    remove_temp_dir(temp_home)
+  end
+
+  def test_pruner_invalid_cross_field_env_config_is_not_resurrected_on_delete
+    saved_env = snapshot_env("RUBIK_SUBAGENTS_PRUNER_TRIGGER_RATIO", "RUBIK_SUBAGENTS_PRUNER_TARGET_RATIO")
+    ENV["RUBIK_SUBAGENTS_PRUNER_TRIGGER_RATIO"] = "0.5"
+    ENV["RUBIK_SUBAGENTS_PRUNER_TARGET_RATIO"] = "0.7"
+    temp_dir = Dir.mktmpdir
+    temp_home = Dir.mktmpdir
+
+    config = Rubik::Config.new(root_dir: temp_dir, home_dir: temp_home)
+    assert_in_delta 0.6, config.fetch("subagents.pruner.trigger_ratio")
+    assert_in_delta 0.35, config.fetch("subagents.pruner.target_ratio")
+    assert(config.warnings.any? { |w| w.include?("0 < target_ratio < trigger_ratio <= 1") })
+
+    config.set("ui.color", "never", persist: false)
+    config.delete("ui.color", persist: false)
+    assert_in_delta 0.6, config.fetch("subagents.pruner.trigger_ratio")
+    assert_in_delta 0.35, config.fetch("subagents.pruner.target_ratio")
+  ensure
+    restore_env(saved_env)
+    remove_temp_dir(temp_dir) if temp_dir
+    remove_temp_dir(temp_home) if temp_home
+  end
+
+  def test_cross_field_errors_handles_non_hash_subagents_without_type_error
+    assert_equal [], Rubik::Config::Schema.cross_field_errors({ "subagents" => "invalid" })
+  end
+
   def test_issue_1116_schema_definitions_for_timeouts_breaker_and_nullable_async_flags
     defs = Rubik::Config::Schema::DEFINITIONS
     assert_equal({ type: :integer, min: 1 }, defs["tools.circuit_breaker.threshold"])

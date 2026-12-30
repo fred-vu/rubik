@@ -48,7 +48,38 @@ module Rubik
 
         recompute_data!
         validate_schema(@data)
+        sanitize_cross_field!
         @data
+      end
+
+      def sanitize_cross_field!
+        errors = Schema.cross_field_errors(@data)
+        return if errors.empty?
+
+        defaults_pruner = DEFAULT_CONFIG.dig("subagents", "pruner")
+        errors.each do |err|
+          @warnings << "[CONFIG] #{err}; resetting subagents.pruner ratios to defaults."
+        end
+        return unless defaults_pruner.is_a?(Hash) && @data.dig("subagents", "pruner").is_a?(Hash)
+
+        @data["subagents"]["pruner"]["trigger_ratio"] = defaults_pruner["trigger_ratio"]
+        @data["subagents"]["pruner"]["target_ratio"] = defaults_pruner["target_ratio"]
+        strip_invalid_pruner_ratios!
+      end
+
+      def strip_invalid_pruner_ratios!
+        [@global_layer, @project_layer, @env_layer].each do |layer|
+          next unless layer.is_a?(Hash)
+
+          subagents = layer["subagents"]
+          next unless subagents.is_a?(Hash)
+
+          pruner = subagents["pruner"]
+          next unless pruner.is_a?(Hash)
+
+          pruner.delete("trigger_ratio")
+          pruner.delete("target_ratio")
+        end
       end
     end
   end

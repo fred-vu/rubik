@@ -102,6 +102,7 @@ module Rubik
         return untrusted_project_write_rejection(key) if untrusted_project_write_blocked?(key, persist) # rubocop:disable Layout/EmptyLineAfterGuardClause
         old_val = fetch(key)
         typed_val = normalize_value(key, value)
+        validate_candidate_cross_field!(key, typed_val, @data)
 
         policy = guard_secret_write(key, typed_val, persist)
         return { ok: false, error: policy[:block], reason: :policy_blocked } if policy&.key?(:block)

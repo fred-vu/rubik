@@ -35,6 +35,7 @@ module Rubik
           input = v.is_a?(Hash) ? deep_stringify_keys(v) : deep_dup(v)
           deep_set_key(@overrides, k.to_s, normalize_value(k, input))
         end
+        Schema.validate_cross_field!(deep_merge(@parent.data, @overrides), strict: true)
       end
 
       def fetch(key, default = nil)
@@ -74,6 +75,7 @@ module Rubik
         res = @monitor.synchronize do
           old_val = fetch(key)
           typed_val = normalize_value(key, value)
+          validate_candidate_cross_field!(key, typed_val, deep_merge(@parent.data, @overrides))
           deep_set_key(@overrides, key, typed_val)
           should_notify = old_val != typed_val
           new_val = typed_val

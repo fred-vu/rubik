@@ -204,6 +204,12 @@ module Rubik
         "subagents.vakanuvis.retention" => { type: :enum, allowed: ["supersede", "purge"] },
         "subagents.vakanuvis.model" => { type: :string, nullable: true },
         "subagents.pruner.enabled" => { type: :boolean },
+        # Issue #1331: typed bounds and cross-field invariant (0 < target_ratio < trigger_ratio <= 1).
+        "subagents.pruner.trigger_ratio" => { type: :float, min: 0.0, min_exclusive: true, max: 1.0 },
+        "subagents.pruner.target_ratio" => { type: :float, min: 0.0, min_exclusive: true, max: 1.0, max_exclusive: true },
+        "subagents.pruner.max_steps" => { type: :integer, min: 1, max: 1000 },
+        "subagents.pruner.min_turns_between" => { type: :integer, min: 0, max: 1000 },
+        "subagents.pruner.model" => { type: :string, nullable: true },
         "goal.ledger.enabled" => { type: :boolean },
         "goal.ledger.verify" => { type: :boolean },
         "goal.ledger.observe_projection" => { type: :boolean }
@@ -274,9 +280,50 @@ module Rubik
 
       def validate_float_error(key, val, spec)
         val_f = val.is_a?(Numeric) ? val.to_f : nil
-        return nil if val_f&.finite? && (!spec[:min] || val_f >= spec[:min]) && (!spec[:max] || val_f <= spec[:max])
+        return nil if val_f&.finite? && float_within_bounds?(val_f, spec)
 
-        "#{key} must be a float between #{spec[:min]} and #{spec[:max]}, got #{val.inspect}"
+        return "#{key} must be a float between #{spec[:min]} and #{spec[:max]}, got #{val.inspect}" unless spec[:min_exclusive] || spec[:max_exclusive]
+
+        min_op = spec[:min_exclusive] ? ">" : ">="
+        max_op = spec[:max_exclusive] ? "<" : "<="
+        "#{key} must be a float #{min_op} #{spec[:min]} and #{max_op} #{spec[:max]}, got #{val.inspect}"
+      end
+
+      def float_within_bounds?(val_f, spec)
+        above_min = !spec[:min] || (spec[:min_exclusive] ? val_f > spec[:min] : val_f >= spec[:min])
+        below_max = !spec[:max] || (spec[:max_exclusive] ? val_f < spec[:max] : val_f <= spec[:max])
+        above_min && below_max
+      end
+
+      # Cross-field config invariants that cannot be checked on a single leaf.
+      def cross_field_errors(config)
+        return [] unless config.is_a?(Hash)
+
+        errors = []
+        subagents = config["subagents"]
+        pruner = subagents.is_a?(Hash) ? subagents["pruner"] : nil
+        if pruner.is_a?(Hash)
+          target = pruner["target_ratio"]
+          trigger = pruner["trigger_ratio"]
+          if target.is_a?(Numeric) && trigger.is_a?(Numeric)
+            target_f = target.to_f
+            trigger_f = trigger.to_f
+            if target_f.finite? && trigger_f.finite? && !(target_f > 0.0 && target_f < trigger_f && trigger_f <= 1.0)
+              errors << "subagents.pruner ratios must satisfy 0 < target_ratio < trigger_ratio <= 1 " \
+                        "(got target_ratio=#{target.inspect}, trigger_ratio=#{trigger.inspect})"
+            end
+          end
+        end
+        errors
+      end
+
+      def validate_cross_field!(config, strict: false)
+        errors = cross_field_errors(config)
+        return true if errors.empty?
+
+        raise ArgumentError, errors.first if strict
+
+        false
       end
 
       def validate_enum_error(key, val, spec)

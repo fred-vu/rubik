@@ -112,6 +112,8 @@ module Rubik
       def validate_save_snapshot(pruned)
         validate_schema(@data)
         validate_schema(pruned)
+        Schema.validate_cross_field!(@data, strict: true)
+        Schema.validate_cross_field!(deep_merge(deep_dup(DEFAULT_CONFIG), pruned), strict: true)
         nil
       rescue ArgumentError => e
         e.message

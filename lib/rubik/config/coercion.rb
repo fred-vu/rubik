@@ -6,7 +6,22 @@ module Rubik
     # scoped overrides: parse scalars, coerce, validate, then handle whole
     # sections. Included into Config so Scoped inherits the same interface.
     module Coercion
+      PRUNER_RATIO_KEYS = [
+        "subagents", "subagents.pruner",
+        "subagents.pruner.trigger_ratio", "subagents.pruner.target_ratio"
+      ].freeze
+
       private
+
+      def validate_candidate_cross_field!(key, typed_val, base_data)
+        key_str = key.to_s
+        return unless PRUNER_RATIO_KEYS.include?(key_str)
+
+        patch = {}
+        deep_set_key(patch, key_str, typed_val)
+        candidate = deep_merge(deep_dup(base_data), patch)
+        Schema.validate_cross_field!(candidate, strict: true)
+      end
 
       def normalize_value(key, value)
         key_str = key.to_s
