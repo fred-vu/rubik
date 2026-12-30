@@ -98,6 +98,16 @@ class TestConfigChildScope < Minitest::Test
     assert_equal "parent_value", @parent_config.fetch("experimental_flag")
   end
 
+  def test_child_scope_fetch_returns_an_isolated_copy
+    child_config = @parent_config.extend("ui" => { "custom_knob" => { "nested" => ["one"] } })
+
+    value = child_config.fetch("ui.custom_knob")
+    value["nested"] << "poisoned"
+
+    assert_equal ["one"], child_config.fetch("ui.custom_knob")["nested"]
+    assert_equal ["one"], child_config.overrides["ui"]["custom_knob"]["nested"]
+  end
+
   def test_nil_override_then_delete_restores_parent_value
     @parent_config.set("experimental_flag", "parent_value")
     child_config = @parent_config.extend

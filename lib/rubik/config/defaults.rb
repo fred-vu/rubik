@@ -238,6 +238,19 @@ module Rubik
         "adapter" => {}
       }.freeze
 
+      # Freeze nested containers too: a shallow freeze left inner hashes and
+      # arrays in DEFAULT_CONFIG mutable for every consumer (issue #1365).
+      def self.deep_freeze(value)
+        case value
+        when Hash then value.each_value { |v| deep_freeze(v) }
+        when Array then value.each { |v| deep_freeze(v) }
+        end
+        value.freeze
+      end
+      private_class_method :deep_freeze
+
+      deep_freeze(DEFAULT_CONFIG)
+
       RETIRED_KEYS = SchemaValidator::RETIRED_KEYS
     end
   end

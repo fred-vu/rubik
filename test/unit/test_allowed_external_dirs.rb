@@ -364,7 +364,7 @@ class TestAllowedExternalDirs < Minitest::Test
     # hand — an embedder passing a raw Hash (or editing the file underneath a
     # live process) bypasses Config validation entirely, and this runner
     # branch is the last line of defense.
-    cfg.data["workspace"]["allowed_external_dirs"] = "/not/an/array"
+    cfg.instance_variable_get(:@data)["workspace"]["allowed_external_dirs"] = "/not/an/array"
     runner.instance_variable_set(:@allowed_dirs_config_touched, true)
 
     warn_output = capture_io { runner.reconfigure! }.last

@@ -41,9 +41,17 @@ module Rubik
     def self.operator_only_config_key?(key) = DeepOps.operator_only_config_key?(key)
     def self.operator_only_config_ancestor?(key) = DeepOps.operator_only_config_ancestor?(key)
 
-    attr_reader :data, :warnings, :root_dir, :home_dir,
-                :defaults_layer, :global_layer, :project_layer, :env_layer, :session_layer
+    attr_reader :warnings, :root_dir, :home_dir
     attr_accessor :event_bus
+
+    # Live internal state must never escape: callers can mutate a returned
+    # hash without poisoning @data or any layer (issue #1365).
+    def data = @monitor.synchronize { deep_dup(@data) }
+    def defaults_layer = @monitor.synchronize { deep_dup(@defaults_layer) }
+    def global_layer = @monitor.synchronize { deep_dup(@global_layer) }
+    def project_layer = @monitor.synchronize { deep_dup(@project_layer) }
+    def env_layer = @monitor.synchronize { deep_dup(@env_layer) }
+    def session_layer = @monitor.synchronize { deep_dup(@session_layer) }
 
     def initialize(root_dir: Dir.pwd, home_dir: nil)
       @monitor = Monitor.new
@@ -109,15 +117,15 @@ module Rubik
 
         typed_val = policy[:typed_val] if policy&.key?(:typed_val)
 
-        deep_set_key(@data, key, typed_val)
+        deep_set_key(@data, key, deep_dup(typed_val))
 
         if persisting?(persist)
           scope_sym = persist.to_s.downcase.to_sym == :project ? :project : :global
           layer = scope_sym == :project ? (@project_layer ||= {}) : (@global_layer ||= {})
-          deep_set_key(layer, key, typed_val)
+          deep_set_key(layer, key, deep_dup(typed_val))
         else
           @session_layer ||= {}
-          deep_set_key(@session_layer, key, typed_val)
+          deep_set_key(@session_layer, key, deep_dup(typed_val))
         end
 
         res = persisting?(persist) ? persist_result(save!(persist)) : { ok: true }
@@ -175,7 +183,7 @@ module Rubik
       end
       if old_val != new_val
         notify_change(key, new_val, old_val)
-        @event_bus&.emit(:config_deleted, key: key.to_s, old_val: redact_secret_value(key, old_val))
+        safe_emit(:config_deleted) { { key: key.to_s, old_val: redact_secret_value(key, old_val) } }
       end
       res
     end
@@ -252,12 +260,21 @@ module Rubik
           # A listener error may quote a nested secret even on a non-secret key (#622).
           error_text = secret_key?(key_str) ? SecretPolicy::REDACTED_VALUE : Rubik::Redactor.redact(e.message.to_s)
           Rubik::Log.warn(:config, "Config listener failed for '#{key_str}': #{error_text}")
-          @event_bus&.emit(:config_listener_error, key: key_str, error: error_text)
+          safe_emit(:config_listener_error) { { key: key_str, error: error_text } }
         end
       end
-      safe_new = redact_secret_value(key_str, new_val)
-      safe_old = redact_secret_value(key_str, old_val)
-      @event_bus&.emit(:config_changed, key: key_str, value: safe_new, old_val: safe_old)
+      safe_emit(:config_changed) do
+        { key: key_str, value: redact_secret_value(key_str, new_val), old_val: redact_secret_value(key_str, old_val) }
+      end
+    end
+
+    # An event bus or emit subscriber failure must not abort a committed config
+    # mutation or cut off the remaining notifications (issue #1365).
+    def safe_emit(event_name)
+      @event_bus&.emit(event_name, **yield)
+    rescue StandardError => e
+      Rubik::Log.warn(:config, "Config event '#{event_name}' failed: #{e.class}: #{Rubik::Redactor.redact(e.message.to_s)}")
+      nil
     end
   end
 end

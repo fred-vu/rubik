@@ -57,7 +57,7 @@ module Rubik
               false
             end
           end
-          return node if present
+          return deep_dup(node) if present
 
           @parent.fetch(key, default)
         end
@@ -76,7 +76,7 @@ module Rubik
           old_val = fetch(key)
           typed_val = normalize_value(key, value)
           validate_candidate_cross_field!(key, typed_val, deep_merge(@parent.data, @overrides))
-          deep_set_key(@overrides, key, typed_val)
+          deep_set_key(@overrides, key, deep_dup(typed_val))
           should_notify = old_val != typed_val
           new_val = typed_val
           { ok: true }
@@ -103,7 +103,7 @@ module Rubik
         end
         if should_notify
           notify_change(key, new_val, old_val)
-          @event_bus&.emit(:config_deleted, key: key.to_s, old_val: redact_secret_value(key, old_val))
+          safe_emit(:config_deleted) { { key: key.to_s, old_val: redact_secret_value(key, old_val) } }
         end
         res
       end

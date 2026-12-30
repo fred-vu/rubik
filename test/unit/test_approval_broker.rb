@@ -248,7 +248,7 @@ class TestApprovalBroker < Minitest::Test
     Dir.mktmpdir do |root|
       cfg = Rubik::Config.new(root_dir: root, home_dir: root)
       cfg.set("security.auto_approve", ["x"], persist: false)
-      cfg.data["security"]["approval_mode"] = "root" # bypass schema: a stale/garbage value
+      cfg.instance_variable_get(:@data)["security"]["approval_mode"] = "root" # bypass schema: a stale/garbage value
 
       b = Rubik::Security::ApprovalBroker.from_config(cfg, audit: @audit)
       assert_equal "deny", b.mode

@@ -33,8 +33,8 @@ module Rubik
 
           entries.each do |key, typed_val|
             old_val = fetch(key)
-            deep_set_key(@data, key, typed_val)
-            deep_set_key(layer, key, typed_val)
+            deep_set_key(@data, key, deep_dup(typed_val))
+            deep_set_key(layer, key, deep_dup(typed_val))
             changes << [key, typed_val, old_val]
           end
 

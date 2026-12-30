@@ -33,6 +33,44 @@ class TestConfigListenerIsolation < Minitest::Test
     cleanup2&.call
   end
 
+  def test_failing_listener_error_emit_does_not_block_config_changed_emit
+    emitted = []
+    bus = Object.new
+    bus.define_singleton_method(:emit) do |name, **payload|
+      emitted << [name, payload]
+      raise "emit boom" if name == :config_listener_error
+    end
+    @config.event_bus = bus
+    healthy = []
+    @config.on_change("ui.verbosity") { raise "listener boom" }
+    @config.on_change("ui.verbosity") { |_k, new_val| healthy << new_val }
+
+    _out, err = capture_io { @config.set("ui.verbosity", "verbose") }
+
+    assert_equal ["verbose"], healthy
+    assert_equal "verbose", @config.fetch("ui.verbosity")
+    assert_equal [[:config_listener_error, { key: "ui.verbosity", error: "listener boom" }],
+                  [:config_changed, { key: "ui.verbosity", value: "verbose", old_val: "normal" }]], emitted
+    assert_includes err, "Config event 'config_listener_error' failed"
+  end
+
+  def test_failing_config_deleted_emit_does_not_break_delete
+    @config.set("ui.custom_knob", "one")
+    emitted = []
+    bus = Object.new
+    bus.define_singleton_method(:emit) do |name, **_payload|
+      emitted << name
+      raise "emit boom" if name == :config_deleted
+    end
+    @config.event_bus = bus
+
+    _out, err = capture_io { @config.delete("ui.custom_knob") }
+
+    assert_nil @config.fetch("ui.custom_knob")
+    assert_equal [:config_changed, :config_deleted], emitted
+    assert_includes err, "Config event 'config_deleted' failed"
+  end
+
   def test_unbracketed_malformed_scalar_stays_a_string_via_shape_check
     # "{ broken: " is not bracket-shaped: parse_scalar_value returns the raw
     # string without ever attempting YAML.

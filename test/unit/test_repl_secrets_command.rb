@@ -50,7 +50,7 @@ class TestReplSecretsCommand < Minitest::Test
                 { "type" => "openai_compatible", "endpoint" => "https://legacy.test/v1",
                   "api_key_env" => "LEGACY_API_KEY" },
                 persist: :global)
-    @config.data["providers"]["legacy"]["api_key"] = FAKE # bypass routing
+    @config.instance_variable_get(:@data)["providers"]["legacy"]["api_key"] = FAKE # bypass routing
     @out.truncate(0)
     @out.rewind
 
@@ -65,14 +65,14 @@ class TestReplSecretsCommand < Minitest::Test
                 { "type" => "openai_compatible", "endpoint" => "https://acme.test/v1",
                   "api_key_env" => "ACME_API_KEY" },
                 persist: :global)
-    @config.data["providers"]["acme"]["api_key"] = FAKE # bypass routing
-    @config.global_layer["providers"]["acme"]["api_key"] = FAKE
+    @config.instance_variable_get(:@data)["providers"]["acme"]["api_key"] = FAKE # bypass routing
+    @config.instance_variable_get(:@global_layer)["providers"]["acme"]["api_key"] = FAKE
     # Project layer carries its own plaintext too — it must get the
     # ".project"-suffixed store name so the scopes never swap credentials.
     @config.set("providers.local",
                 { "type" => "openai_compatible", "endpoint" => "https://local.test/v1" },
                 persist: :project)
-    @config.project_layer["providers"]["local"]["api_key"] = "sk-test-project-scope-value"
+    @config.instance_variable_get(:@project_layer)["providers"]["local"]["api_key"] = "sk-test-project-scope-value"
     @out.truncate(0)
     @out.rewind
 

@@ -49,8 +49,9 @@ class TestRegistrySecretReference < Minitest::Test
     # Legacy config written before SecretStore: a raw value must keep
     # flowing through unmodified. Poked straight into @data to bypass the
     # write-time routing.
-    @config.data["providers"] ||= {}
-    @config.data["providers"]["legacy"] = {
+    raw_data = @config.instance_variable_get(:@data)
+    raw_data["providers"] ||= {}
+    raw_data["providers"]["legacy"] = {
       "type" => "openai_compatible", "endpoint" => "https://legacy.test/v1", "api_key" => FAKE
     }
 

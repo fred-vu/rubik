@@ -22,6 +22,43 @@ class TestConfig < Minitest::Test
     assert_equal true, Rubik::Config::DEFAULT_CONFIG.dig("llm", "stream")
   end
 
+  def test_default_config_is_deeply_frozen
+    defaults = Rubik::Config::DEFAULT_CONFIG
+    assert defaults.frozen?
+    assert defaults["llm"].frozen?
+    assert defaults["llm"]["breaker"].frozen?
+    assert defaults["llm"]["fallback"].frozen?
+    assert defaults["models"]["default"].frozen?
+  end
+
+  def test_public_data_and_layer_readers_return_isolated_copies
+    config = Rubik::Config.new(root_dir: @temp_dir, home_dir: @temp_home)
+    config.set("ui.custom_knob", { "nested" => ["one"] }, persist: nil)
+
+    [:data, :defaults_layer, :global_layer, :project_layer, :env_layer, :session_layer].each do |reader|
+      copy = config.public_send(reader)
+      refute_same copy, config.public_send(reader), "#{reader} must return a fresh copy"
+      copy["poisoned"] = true
+      refute config.public_send(reader).key?("poisoned"), "#{reader} copy must not mutate config state"
+    end
+
+    snapshot = config.data
+    snapshot["ui"]["custom_knob"]["nested"] << "mutated"
+    assert_equal ["one"], config.fetch("ui.custom_knob")["nested"]
+  end
+
+  def test_set_does_not_alias_values_between_merged_data_and_layer
+    config = Rubik::Config.new(root_dir: @temp_dir, home_dir: @temp_home)
+    config.set("ui.custom_knob", { "nested" => ["one"] }, persist: nil)
+
+    merged = config.instance_variable_get(:@data)
+    session = config.instance_variable_get(:@session_layer)
+    refute_same merged["ui"]["custom_knob"], session["ui"]["custom_knob"]
+    session["ui"]["custom_knob"]["nested"] << "poisoned"
+    assert_equal ["one"], config.fetch("ui.custom_knob")["nested"]
+    assert_equal ["one"], merged["ui"]["custom_knob"]["nested"]
+  end
+
   def test_fetch_existing_key
     config = Rubik::Config.new(root_dir: @temp_dir, home_dir: @temp_home)
     assert_equal "ollama", config.fetch("model.provider")

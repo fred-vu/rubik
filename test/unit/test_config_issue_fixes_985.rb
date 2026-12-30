@@ -195,11 +195,14 @@ class TestConfigIssueFixes985 < Minitest::Test
     # Writer validation rejects these spellings at the schema boundary;
     # the reader must still tolerate a padded/garbage layer that slipped
     # through (hand-edited YAML), so arrange the merged data directly.
-    @config.data["ui"]["verbosity"] = "\u00A0quiet\u00A0"
+    # Issue #1365: Config#data returns a deep dup; inject the garbage layer
+    # into internal @data to simulate a hand-edited YAML file.
+    raw_data = @config.instance_variable_get(:@data)
+    raw_data["ui"]["verbosity"] = "\u00A0quiet\u00A0"
     assert_equal 0, @config.verbosity_level
-    @config.data["ui"]["verbosity"] = "\u00A02\u00A0"
+    raw_data["ui"]["verbosity"] = "\u00A02\u00A0"
     assert_equal 2, @config.verbosity_level
-    @config.data["ui"]["verbosity"] = invalid_utf8
+    raw_data["ui"]["verbosity"] = invalid_utf8
     assert_equal 1, @config.verbosity_level, "invalid verbosity falls back to the default level without raising"
   end
 

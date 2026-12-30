@@ -202,7 +202,7 @@ class TestConfigSchemaSsot991 < Minitest::Test
 
   # ── Issue #997 item 3: pre-existing padded segments stay deletable ──
   def test_preexisting_padded_segment_can_be_deleted
-    @config.send(:deep_set_key, @config.data, "security\u00A0.command_allowlist", ["old"])
+    @config.send(:deep_set_key, @config.instance_variable_get(:@data), "security\u00A0.command_allowlist", ["old"])
     assert_equal ["old"], @config.fetch("security\u00A0.command_allowlist")
 
     result = @config.delete("security\u00A0.command_allowlist")
