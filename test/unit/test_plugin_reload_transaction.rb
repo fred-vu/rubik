@@ -258,4 +258,22 @@ class TestPluginReloadTransaction < Minitest::Test
     assert_equal :active, fiber_state(PLUGIN), "Old version must be restored to active"
     assert_equal "1.0.0", Rubik::Plugin::Registry.get(PLUGIN).version
   end
+
+  def test_reload_plugin_adopts_runtime_swap_component
+    install(PLUGIN, valid_body(PLUGIN, "1.0.0", "a1"))
+    assert load_now(PLUGIN)
+
+    swap_calls = 0
+    orig_swap = @runtime.method(:swap_component)
+    @runtime.define_singleton_method(:swap_component) do |*args, **kwargs, &blk|
+      swap_calls += 1
+      orig_swap.call(*args, **kwargs, &blk)
+    end
+
+    install(PLUGIN, valid_body(PLUGIN, "2.0.0", "a2"))
+    assert reload(PLUGIN)
+    assert_equal 1, swap_calls, "reload_plugin must adopt Runtime::Manager#swap_component"
+    assert_equal :active, fiber_state(PLUGIN)
+    assert_equal ["a1-init", "a1-dispose", "a2-init"], @log
+  end
 end

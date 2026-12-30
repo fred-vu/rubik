@@ -142,6 +142,51 @@ flowchart TD
     UI -->|Render| User
 ```
 
+### 3.1 Per-Service Injection-Path Inventory (`ServiceCatalog`)
+
+`Rubik::REPL::ServiceCatalog` (`lib/rubik/repl/service_catalog.rb`) is the single source of truth for both `Composition.build` construction order and Phase 2 `wire_runtime_context` coeffect publication. Services arrive at consumers through one of four paths:
+
+- **Constructor-only:** Built in `Composition` (or derived as a config input) and passed via `Parts` / `Shell` ivars or constructor kwargs; never published as a runtime coeffect.
+- **Both (constructor + coeffect):** Constructed in `Composition`, injected into `Shell` (and collaborating constructors), and also published into `Runtime::Context` under a canonical `Rubik::Coeffects::*` key so dynamic tools, plugins, and fibers resolve the live session instance (tools use the `Tools::Services` triple chain: explicit override → coeffect → fail-closed fresh default).
+- **Both (lifecycle-bound):** Same as above, plus either a root `ctx.on_dispose` teardown hook (`after_inject`) or deferred Phase 4 service-fiber publication (`ASTService` / `IndexService`).
+- **Coeffect-only / Coeffect-delivered:** Not stored as a `Shell` ivar; published into `Runtime::Context` from `Parts`, `self`, or a wire-time builder.
+
+| Service (`ServiceCatalog`) | Coeffect Key (`Rubik::Coeffects`) | Injection Path | Notes |
+| :--- | :--- | :--- | :--- |
+| `config` | `CONFIG` (`"config"`) | Both (constructor + coeffect) | Layered YAML config; `Shell` ivar/reader + Phase 2 provide |
+| `dmesg` | `DMESG` (`"dmesg"`) | Both (constructor + coeffect) | Kernel telemetry ring; also in `Tools::Services` triple chain |
+| `dispatcher` | `DISPATCHER` (`"dispatcher"`) | Both (lifecycle-bound) | Registers `ctx.on_dispose { dispatcher.stop }` in `after_inject` |
+| `event_bus` | `EVENTS` (`"events"`) | Both (constructor + coeffect) | Facade over `dispatcher`; wires `config.event_bus=` in `after_build` |
+| `extra_roots` | `—` | Constructor-only (config input) | `Parts` member only (`input: true`); no `Shell` ivar/reader |
+| `allowed_ext_dirs` | `—` | Constructor-only (config input) | `Parts` member only (`input: true`); no `Shell` ivar/reader |
+| `allow_ext_writes` | `—` | Constructor-only (config input) | `Parts` member only (`input: true`); no `Shell` ivar/reader |
+| `scratch_root` | `—` | Constructor-only (config input) | `Parts` member only (`input: true`); attached to buffer & sandbox |
+| `guard` | `GUARD` (`"guard"`) | Both (constructor + coeffect) | Shared security guard; built before all consumers; `Tools::Services` |
+| `buffer_manager` | `BUFFER_MANAGER` (`"buffer_manager"`) | Both (constructor + coeffect) | Virtual buffer; `after_inject` applies extra roots on injected override |
+| `snapshot_store` | `SNAPSHOT_STORE` (`"snapshot_store"`) | Both (constructor + coeffect) | Crash-durable apply & undo snapshots; Phase 2 provide |
+| `cache_store` | `—` | Constructor-only | Passed to `ast_graph.load_from_cache` and `Runtime::ASTService` |
+| `ast_graph` | `AST_GRAPH` (`"ast_graph"`) | Both (Phase 4 lifecycle-bound) | `Shell` ivar/reader; provided by `Runtime::ASTService` in Phase 4; `Tools::Services` |
+| `context_index` | `CONTEXT_INDEX` (`"context_index"`) | Both (Phase 4 lifecycle-bound) | `Shell` ivar/reader; provided by `Runtime::IndexService` in Phase 4; `Tools::Services` |
+| `recorder` | `—` | Constructor-only | Session JSONL recorder; `Shell` ivar/reader only |
+| `adapter_registry` | `ADAPTER_REGISTRY` (`"adapter_registry"`) | Both (constructor + coeffect) | Language adapter registry; also in `Tools::Services` triple chain |
+| `llm_registry` | `—` | Constructor-only | Provider registry; injected into `router` and `Shell` ivar/reader |
+| `router` | `ROUTER` (`"router"`) | Both (constructor + coeffect) | Model router; `Shell` ivar/reader + Phase 2 provide |
+| `runtime_manager` | `—` | Constructor-only | Owns root `Runtime::Context`; passed by constructor injection, never as a coeffect |
+| `overlay_storage` | `—` | Constructor-only | Runtime overlay storage; `Shell` ivar/reader only |
+| `lsp_manager` | `LSP_MANAGER` (`"lsp_manager"`) | Both (lifecycle-bound) | Optional; registers `ctx.on_dispose { lsp&.stop_all }` in `after_inject` |
+| `mcp_manager` | `MCP_MANAGER` (`"mcp_manager"`) | Both (lifecycle-bound) | Optional; registers `ctx.on_dispose { mcp&.stop_all }` in `after_inject` |
+| `skill_manager` | `SKILL_MANAGER` (`"skill_manager"`) | Both (constructor + coeffect) | Optional; `Shell` ivar/reader + Phase 2 provide |
+| `sandbox_runner` | `SANDBOX_RUNNER` (`"sandbox"`) | Both (constructor + coeffect) | Short coeffect key `"sandbox"`; also in `Tools::Services` triple chain |
+| `plugin_manager` | `PLUGIN_MANAGER` (`"plugin_manager"`) | Both (constructor + coeffect) | `Shell` ivar (`reader: false`) + Phase 2 provide |
+| `plugin_storage` | `PLUGIN_STORAGE` (`"plugin_storage"`) | Coeffect-delivered (from `Parts`) | No `Shell` ivar (`assign_ivar: false`); published from `Parts` at Phase 2 |
+| `task_manager` | `TASK_MANAGER` (`"task_manager"`) | Both (constructor + coeffect) | Optional; also in `Tools::Services` triple chain |
+| `subagent_supervisor` | `SUBAGENT_SUPERVISOR` (`"subagent_supervisor"`) | Both (constructor + coeffect) | Optional; also in `Tools::Services` triple chain |
+| `init` | `INIT` (`"init"`) | Both (lifecycle-bound) | PID-1 supervisor; `after_inject` wires `on_dispose { init.stop }` & `init=` |
+| `shell` | `SHELL` (`"shell"`) | Coeffect-only (wire-time) | Never built by `Composition` (`parts_member: false`); `Shell` publishes `self` |
+| `ui_dialog` | `UI_DIALOG` (`"ui_dialog"`) | Coeffect-only (wire-time) | Built from `Shell` at Phase 2 (`provide_from: :wire`); unsatisfied headless |
+
+> Kept in sync with `Rubik::REPL::ServiceCatalog::ENTRIES` by [`test/unit/test_architecture_service_table_sync.rb`](../../test/unit/test_architecture_service_table_sync.rb).
+
 ---
 
 ## 🛡️ 4. Design Invariants
@@ -172,7 +217,7 @@ Rubik is designed to run with zero setup on Windows, macOS, and Linux **without 
 - **Kernel Init & Unit Concurrency:** `Rubik::Kernel::Init` and `Rubik::Kernel::Unit` are protected by a `Monitor` for unit state transitions and LIFO shutdown.
 - **Topological Fiber and Context Concurrency:** `Rubik::Runtime::Manager` and `Rubik::Runtime::Context` use a re-entrant `Monitor` to provide multi-thread-safe reconciliation (`reconcile_all`), deadlock-free topological sorting, and signal-safe (Interrupt/SystemExit) LIFO disposal.
 - **TerminalGuard and Reline Screen Protection:** While asynchronous kworker and background unit notifications are printed to the console, `Rubik::REPL::TerminalGuard` keeps the user's in-progress Reline line thread-safe using a `Monitor`, ANSI line clearing (`\r\e[2K`), and `Reline.redisplay`.
-- **Silent Concurrency Boundary (`Rubik::Concurrency.silently`/`.map`):** On top of the Fiber Scheduler event loop, I/O code that merely looks blocking runs concurrently with zero syntax changes at the call site. It is I/O-only concurrency (CPU work stays serial under the GVL); regular-file reads are not parked (they run serially, harmlessly); the boundaries are documented at the top of `lib/rubik/concurrency.rb`. Error policy is raise-after-drain: a body error wins; otherwise the lowest birth-order fiber error is raised and siblings are logged (never swallowed). Scheduler installation is revertible (`Fiber.set_scheduler(nil)` inside `ensure`).
+- **Silent Concurrency Boundary (`Rubik::Concurrency.silently`/`.map`):** On top of the Fiber Scheduler event loop, I/O code that merely looks blocking runs concurrently with zero syntax changes at the call site. It is I/O-only concurrency (CPU work stays serial under the GVL); regular-file reads are not parked (they run serially, harmlessly); the boundaries are documented at the top of `lib/rubik/concurrency.rb`. Error policy is raise-after-drain: a body error wins; otherwise the lowest birth-order fiber error is raised and siblings are logged (never swallowed). Scheduler installation is revertible (`Fiber.set_scheduler(nil)` inside `ensure`). **Production adoption:** `Rubik::Concurrency.map` is the active production I/O fan-out path (starting with parallel MCP server boot handshakes in `lib/rubik/mcp/boot_run.rb`), guarded by `test/unit/test_concurrency_adoption_guard.rb` so production call sites cannot silently drop to zero.
 
 ---
 

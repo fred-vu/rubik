@@ -2,6 +2,7 @@
 
 require_relative "../log"
 require_relative "../provider_key"
+require_relative "gem_reloader"
 require_relative "requires_dag"
 
 module Rubik
@@ -58,38 +59,19 @@ module Rubik
         curr
       end
 
-      def load_plugin_gem(gem_name, runtime_manager: nil, _context: nil)
+      # Loads a gem plugin. First load uses `require`; reloading an already-
+      # registered gem (or `reload: true`) evicts its `$LOADED_FEATURES` via
+      # `GemReloader` and swaps the fiber via `Runtime::Manager#swap_component`.
+      def load_plugin_gem(gem_name, runtime_manager: nil, _context: nil, reload: nil)
         component_name = "plugin_#{gem_name}"
-        if runtime_manager
-          if runtime_manager.fibers.key?(component_name)
-            runtime_manager.unregister_component(component_name)
-            @registered_plugins.delete(gem_name)
-          end
+        return register_gem_component(gem_name, component_name, runtime_manager, reload: reload) if runtime_manager
 
-          runtime_manager.register_component(component_name) do |ctx|
-            require gem_name
-
-            ctx.on_dispose do
-              Rubik::Plugin::Hooks.on_unload if defined?(Rubik::Plugin::Hooks) && Rubik::Plugin::Hooks.respond_to?(:on_unload)
-              @registered_plugins.delete(gem_name)
-            end
-            @registered_plugins << gem_name unless @registered_plugins.include?(gem_name)
-            true
-          rescue StandardError => e
-            @logger.error("Plugin '#{gem_name}' raised an error during initialization: #{e.message}")
-            raise e
-          end
-
-          return true
-        end
-
-        require gem_name
+        should_reload = reload.nil? ? @registered_plugins.include?(gem_name) : reload
+        GemReloader.require_gem(gem_name, reload: should_reload)
         @registered_plugins << gem_name unless @registered_plugins.include?(gem_name)
         true
-      rescue LoadError => e
+      rescue ScriptError => e
         @logger.error("Failed to load plugin '#{gem_name}': #{e.message}")
-        # ComponentFiber re-raises LoadError after rollback; the fiber holds
-        # the original exception, so registration itself still succeeded.
         return true if runtime_manager&.fibers&.key?(component_name)
 
         false
@@ -125,10 +107,10 @@ module Rubik
         definition = prepare_plugin_definition(plugin_meta, content: content)
         return false unless definition
 
-        unload_plugin(name, runtime_manager: runtime_manager) if already_running
+        @registered_plugins.delete(name) if already_running
         Rubik::Plugin::Registry.register(definition)
 
-        fiber = register_plugin_component(name, definition, plugin_meta, runtime_manager: runtime_manager)
+        fiber = register_plugin_component(name, definition, plugin_meta, runtime_manager: runtime_manager, swap: already_running)
         if fiber.nil? || fiber.state == :failed || (was_active && fiber.state == :pending)
           if already_running && previous_def
             @logger.error("Failed to activate replacement for plugin '#{name}' (state: #{fiber&.state}); rolling back to previous version")
@@ -187,9 +169,9 @@ module Rubik
           return false
         end
 
-        unload_plugin(name, runtime_manager: runtime_manager)
+        @registered_plugins.delete(name)
         Rubik::Plugin::Registry.register(definition)
-        fiber = register_plugin_component(name, definition, target, runtime_manager: runtime_manager)
+        fiber = register_plugin_component(name, definition, target, runtime_manager: runtime_manager, swap: true)
         return true if fiber && fiber.state != :failed && (!was_active || fiber.state == :active)
 
         state_reason = fiber ? fiber.state.to_s : "nil fiber"
@@ -287,12 +269,29 @@ module Rubik
         RequiresDag.cyclic?(requires_map)
       end
 
-      # Activation phase: register the definition as a runtime component. The
-      # Each activation owns its own load-path claim and paired inverse.
-      # Pending fibers own none, and reactivation acquires a fresh claim.
-      def register_plugin_component(name, definition, plugin_meta, runtime_manager:)
+      def register_gem_component(gem_name, component_name, runtime_manager, reload:)
+        already_registered = runtime_manager.fibers.key?(component_name)
+        should_reload = reload.nil? ? already_registered : reload
+        @registered_plugins.delete(gem_name) if already_registered
+        factory = proc do |ctx|
+          GemReloader.require_gem(gem_name, reload: should_reload)
+          ctx.on_dispose do
+            Rubik::Plugin::Hooks.on_unload if defined?(Rubik::Plugin::Hooks) && Rubik::Plugin::Hooks.respond_to?(:on_unload)
+            @registered_plugins.delete(gem_name)
+          end
+          @registered_plugins << gem_name unless @registered_plugins.include?(gem_name)
+          true
+        rescue StandardError => e
+          @logger.error("Plugin '#{gem_name}' raised an error during initialization: #{e.message}")
+          raise e
+        end
+        already_registered ? runtime_manager.swap_component(component_name, &factory) : runtime_manager.register_component(component_name, &factory)
+        true
+      end
+
+      def register_plugin_component(name, definition, plugin_meta, runtime_manager:, swap: false)
         load_path = plugin_meta[:load_path]
-        runtime_manager.register_component("plugin_#{name}", inject: definition.inject, requires: definition.requires) do |ctx|
+        factory = proc do |ctx|
           claim_load_path(load_path)
           ctx.on_dispose do
             release_load_path(load_path)
@@ -302,6 +301,8 @@ module Rubik
           @registered_plugins << name unless @registered_plugins.include?(name)
           true
         end
+        opts = { inject: definition.inject, requires: definition.requires }
+        swap ? runtime_manager.swap_component("plugin_#{name}", **opts, &factory) : runtime_manager.register_component("plugin_#{name}", **opts, &factory)
       rescue StandardError => e
         @logger.error("Failed to register drop-in plugin '#{name}': #{e.class}: #{e.message}")
         nil

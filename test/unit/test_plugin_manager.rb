@@ -208,4 +208,126 @@ class TestPluginManager < Minitest::Test
     assert_includes @log_output.string, "ERROR"
     assert_includes @log_output.string, "integrity check failure"
   end
+
+  def test_load_plugin_gem_reloads_modified_gem_source_with_runtime_manager
+    tmp_dir = Dir.mktmpdir("rubik_gem_reload")
+    lib_dir = File.join(tmp_dir, "lib")
+    gem_name = "rubik_test_reloadable_gem_#{object_id}"
+    sub_dir = File.join(lib_dir, gem_name)
+    FileUtils.mkdir_p(sub_dir)
+    entry_path = File.join(lib_dir, "#{gem_name}.rb")
+    helper_path = File.join(sub_dir, "helper.rb")
+    const_name = :"RubikTestReloadableGem#{object_id}"
+
+    File.binwrite(helper_path, <<~RUBY)
+      module #{const_name}
+        def self.helper_tag = "h1"
+      end
+    RUBY
+    File.binwrite(entry_path, <<~RUBY)
+      require_relative "#{gem_name}/helper"
+      module #{const_name}
+        def self.version = "1.0-\#{helper_tag}"
+      end
+    RUBY
+
+    $LOAD_PATH.unshift(lib_dir)
+    runtime_manager = Rubik::Runtime::Manager.new
+    swap_calls = 0
+    orig_swap = runtime_manager.method(:swap_component)
+    runtime_manager.define_singleton_method(:swap_component) do |*args, **kwargs, &blk|
+      swap_calls += 1
+      orig_swap.call(*args, **kwargs, &blk)
+    end
+
+    assert @manager.load_plugin_gem(gem_name, runtime_manager: runtime_manager)
+    assert_equal "1.0-h1", Object.const_get(const_name).version
+    assert_equal :active, runtime_manager.fibers["plugin_#{gem_name}"].state
+    assert_equal 0, swap_calls
+
+    File.binwrite(helper_path, <<~RUBY)
+      module #{const_name}
+        def self.helper_tag = "h2"
+      end
+    RUBY
+    File.binwrite(entry_path, <<~RUBY)
+      require_relative "#{gem_name}/helper"
+      module #{const_name}
+        def self.version = "2.0-\#{helper_tag}"
+      end
+    RUBY
+
+    assert @manager.load_plugin_gem(gem_name, runtime_manager: runtime_manager)
+    assert_equal "2.0-h2", Object.const_get(const_name).version
+    assert_equal :active, runtime_manager.fibers["plugin_#{gem_name}"].state
+    assert_equal 1, swap_calls, "reloading an already-registered gem plugin must use swap_component"
+    assert_equal 1, @manager.registered_plugins.count(gem_name)
+  ensure
+    runtime_manager&.dispose!
+    $LOAD_PATH.delete(lib_dir) if lib_dir
+    $LOADED_FEATURES.reject! { |f| tmp_dir && f.start_with?(File.realpath(tmp_dir)) } if tmp_dir && File.exist?(tmp_dir)
+    Object.send(:remove_const, const_name) if const_name && Object.const_defined?(const_name)
+    remove_temp_dir(tmp_dir) if tmp_dir && File.directory?(tmp_dir)
+  end
+
+  def test_load_plugin_gem_reloads_modified_gem_source_without_runtime_manager
+    tmp_dir = Dir.mktmpdir("rubik_gem_reload_standalone")
+    lib_dir = File.join(tmp_dir, "lib")
+    FileUtils.mkdir_p(lib_dir)
+    gem_name = "rubik_test_standalone_gem_#{object_id}"
+    entry_path = File.join(lib_dir, "#{gem_name}.rb")
+    const_name = :"RubikTestStandaloneGem#{object_id}"
+
+    File.binwrite(entry_path, "module #{const_name}; def self.version = '1.0'; end\n")
+    $LOAD_PATH.unshift(lib_dir)
+
+    assert @manager.load_plugin_gem(gem_name)
+    assert_equal "1.0", Object.const_get(const_name).version
+
+    File.binwrite(entry_path, "module #{const_name}; def self.version = '2.0'; end\n")
+    assert @manager.load_plugin_gem(gem_name, reload: false)
+    assert_equal "1.0", Object.const_get(const_name).version, "reload: false must preserve require no-op semantics"
+
+    assert @manager.load_plugin_gem(gem_name)
+    assert_equal "2.0", Object.const_get(const_name).version
+    assert_equal 1, @manager.registered_plugins.count(gem_name)
+  ensure
+    $LOAD_PATH.delete(lib_dir) if lib_dir
+    $LOADED_FEATURES.reject! { |f| tmp_dir && f.start_with?(File.realpath(tmp_dir)) } if tmp_dir && File.exist?(tmp_dir)
+    Object.send(:remove_const, const_name) if const_name && Object.const_defined?(const_name)
+    remove_temp_dir(tmp_dir) if tmp_dir && File.directory?(tmp_dir)
+  end
+
+  def test_load_plugin_gem_recovers_after_failed_reload
+    tmp_dir = Dir.mktmpdir("rubik_gem_reload_err")
+    lib_dir = File.join(tmp_dir, "lib")
+    FileUtils.mkdir_p(lib_dir)
+    gem_name = "rubik_test_err_gem_#{object_id}"
+    entry_path = File.join(lib_dir, "#{gem_name}.rb")
+    const_name = :"RubikTestErrGem#{object_id}"
+
+    File.binwrite(entry_path, "module #{const_name}; def self.version = '1.0'; end\n")
+    $LOAD_PATH.unshift(lib_dir)
+    runtime_manager = Rubik::Runtime::Manager.new
+
+    assert @manager.load_plugin_gem(gem_name, runtime_manager: runtime_manager)
+    assert_equal "1.0", Object.const_get(const_name).version
+
+    File.binwrite(entry_path, "raise 'boom on reload'\n")
+    assert @manager.load_plugin_gem(gem_name, runtime_manager: runtime_manager)
+    fiber = runtime_manager.fibers["plugin_#{gem_name}"]
+    assert_equal :failed, fiber.state
+    assert_includes fiber.last_error.message, "boom on reload"
+
+    File.binwrite(entry_path, "module #{const_name}; def self.version = '3.0'; end\n")
+    assert @manager.load_plugin_gem(gem_name, runtime_manager: runtime_manager)
+    assert_equal :active, runtime_manager.fibers["plugin_#{gem_name}"].state
+    assert_equal "3.0", Object.const_get(const_name).version
+  ensure
+    runtime_manager&.dispose!
+    $LOAD_PATH.delete(lib_dir) if lib_dir
+    $LOADED_FEATURES.reject! { |f| tmp_dir && f.start_with?(File.realpath(tmp_dir)) } if tmp_dir && File.exist?(tmp_dir)
+    Object.send(:remove_const, const_name) if const_name && Object.const_defined?(const_name)
+    remove_temp_dir(tmp_dir) if tmp_dir && File.directory?(tmp_dir)
+  end
 end
