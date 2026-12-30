@@ -18,6 +18,8 @@ module Rubik
       # yalniz ÇAĞRILIR (subagent yolu bu dosyadan habersizdir).
       module Rules
         MAX_OPS = 64
+        MAX_DROP_FRACTION = 0.5
+        MIN_OPS_FOR_DROP_CAP = 2
         SUMMARY_MIN_CHARS = 40
         SUMMARY_MAX_CHARS = 2000
         KEEP_PREVIEW_CHARS = 400
@@ -98,6 +100,9 @@ module Rubik
             reason = normalize_op(op, by_id, seen, normalized)
             return [nil, reason] if reason
           end
+          ratio_reason = drop_ratio_reason(normalized.count { |op| op["op"] == "drop" }, normalized.size)
+          return [nil, ratio_reason] if ratio_reason
+
           [{ "ops" => normalized }, nil]
         end
 
@@ -113,6 +118,13 @@ module Rubik
           outcome = resolve_ops(plan["ops"], units)
           applied = outcome[:applied]
           return [nil, "all ops went stale (window changed since the plan)"] if applied.empty?
+
+          ratio_reason = drop_ratio_reason(
+            applied.count { |_id, op| op[:kind] == :drop },
+            applied.size,
+            force_cap: plan["ops"].size >= MIN_OPS_FOR_DROP_CAP
+          )
+          return [nil, ratio_reason] if ratio_reason
 
           candidate = assemble(units, applied)
           reason = post_invariant_reason(window, candidate, target_tokens)
@@ -199,6 +211,22 @@ module Rubik
           Platform.safe_json_generate(calls)
         rescue StandardError
           calls.to_s
+        end
+
+        # All-drop / excessive-drop guardrail (issue #1335): drops are
+        # irreversible, so multi-op plans must stay within MAX_DROP_FRACTION
+        # and prefer summarize. Checked in both validate_plan and apply_plan
+        # so stale-op skew cannot turn a mixed plan into an all-drop apply.
+        # Pass force_cap: true when the original plan had >= MIN_OPS_FOR_DROP_CAP
+        # ops so a multi-op plan narrowed to 1 surviving drop is still capped.
+        def drop_ratio_reason(drops, total, force_cap: false)
+          return nil if total < MIN_OPS_FOR_DROP_CAP && !force_cap
+
+          max_drops = (total * MAX_DROP_FRACTION).floor
+          return nil if drops <= max_drops
+
+          pct = (MAX_DROP_FRACTION * 100).round
+          "plan drops #{drops}/#{total} ops (cap: #{max_drops}, max #{pct}% drop fraction) — prefer summarize over drop"
         end
 
         # Tek op normalize eder; ret sebebi döndürür (nil = kabul).

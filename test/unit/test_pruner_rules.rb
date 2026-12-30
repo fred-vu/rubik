@@ -126,6 +126,118 @@ class TestPrunerRules < Minitest::Test
     assert reason.is_a?(String) && !reason.empty?, "#{label}: rejection must carry a human reason, got #{reason.inspect}"
   end
 
+  # ---- drop-fraction guardrail (issue #1335) --------------------------------
+
+  def test_validate_plan_accepts_summarize_only_and_mixed_within_drop_cap
+    window = window_with_tools(8)
+    units = Rubik::REPL::Pruner::Rules.build_units(window)
+    ids = units[2..5].map { |u| u[:id] }
+    summary = "Consolidated exploration notes for this step; kept key facts."
+
+    compliant_cases = {
+      "single drop (below min ops)" => [{ "op" => "drop", "id" => ids[0] }],
+      "single summarize" => [{ "op" => "summarize", "id" => ids[0], "text" => summary }],
+      "two summarizes" => [{ "op" => "summarize", "id" => ids[0], "text" => summary },
+                           { "op" => "summarize", "id" => ids[1], "text" => summary }],
+      "1 drop + 1 summarize (50%)" => [{ "op" => "drop", "id" => ids[0] },
+                                       { "op" => "summarize", "id" => ids[1], "text" => summary }],
+      "1 drop + 2 summarizes (33%)" => [{ "op" => "drop", "id" => ids[0] },
+                                        { "op" => "summarize", "id" => ids[1], "text" => summary },
+                                        { "op" => "summarize", "id" => ids[2], "text" => summary }],
+      "2 drops + 2 summarizes (50%)" => [{ "op" => "drop", "id" => ids[0] },
+                                         { "op" => "drop", "id" => ids[1] },
+                                         { "op" => "summarize", "id" => ids[2], "text" => summary },
+                                         { "op" => "summarize", "id" => ids[3], "text" => summary }]
+    }
+
+    compliant_cases.each do |label, ops|
+      plan, reason = Rubik::REPL::Pruner::Rules.validate_plan(plan_json(ops), units)
+      assert_nil reason, "#{label}: expected compliant plan, got #{reason.inspect}"
+      assert_equal ops.size, plan["ops"].size, label
+    end
+  end
+
+  def test_validate_plan_rejects_all_drop_and_excessive_drop_fraction
+    window = window_with_tools(8)
+    units = Rubik::REPL::Pruner::Rules.build_units(window)
+    ids = units[2..5].map { |u| u[:id] }
+    summary = "Consolidated exploration notes for this step; kept key facts."
+
+    violating_cases = {
+      "2 all-drop" => [{ "op" => "drop", "id" => ids[0] },
+                       { "op" => "drop", "id" => ids[1] }],
+      "3 all-drop" => [{ "op" => "drop", "id" => ids[0] },
+                       { "op" => "drop", "id" => ids[1] },
+                       { "op" => "drop", "id" => ids[2] }],
+      "2 drops + 1 summarize (67%)" => [{ "op" => "drop", "id" => ids[0] },
+                                        { "op" => "drop", "id" => ids[1] },
+                                        { "op" => "summarize", "id" => ids[2], "text" => summary }],
+      "3 drops + 1 summarize (75%)" => [{ "op" => "drop", "id" => ids[0] },
+                                        { "op" => "drop", "id" => ids[1] },
+                                        { "op" => "drop", "id" => ids[2] },
+                                        { "op" => "summarize", "id" => ids[3], "text" => summary }]
+    }
+
+    violating_cases.each do |label, ops|
+      plan, reason = Rubik::REPL::Pruner::Rules.validate_plan(plan_json(ops), units)
+      assert_nil plan, "#{label}: plan must be rejected by drop-fraction guardrail"
+      assert_reason reason, label
+      assert_includes reason, "50%", "#{label}: reason should state the cap percentage"
+      assert_includes reason, "prefer summarize", "#{label}: reason should guide toward summarize"
+    end
+  end
+
+  def test_apply_plan_rejects_excessive_drop_fraction_without_mutating_window
+    window = window_with_tools(8)
+    original = Marshal.load(Marshal.dump(window))
+    units = Rubik::REPL::Pruner::Rules.build_units(window)
+    ids = units[2..5].map { |u| u[:id] }
+    summary = "Consolidated exploration notes for this step; kept key facts."
+
+    all_drop = { "ops" => [{ "op" => "drop", "id" => ids[0] }, { "op" => "drop", "id" => ids[1] }] }
+    result, reason = Rubik::REPL::Pruner::Rules.apply_plan(window, all_drop, target_tokens: 1_000_000, config: {})
+    assert_nil result, "direct apply_plan must reject all-drop multi-op plan"
+    assert_includes reason, "drops 2/2"
+    assert_equal original, window
+
+    # Stale-op skew: a 50/50 plan whose summarize ops both go stale leaves
+    # 2/2 effective drops — apply_plan must reject it too.
+    mutated = window.map do |r|
+      ["c3", "c4"].include?(r[:tool_call_id]) ? r.merge(content: "rewritten output after plan") : r
+    end
+    mutated_original = Marshal.load(Marshal.dump(mutated))
+    skewed = {
+      "ops" => [
+        { "op" => "drop", "id" => ids[0] },
+        { "op" => "drop", "id" => ids[1] },
+        { "op" => "summarize", "id" => ids[2], "text" => summary },
+        { "op" => "summarize", "id" => ids[3], "text" => summary }
+      ]
+    }
+    skew_result, skew_reason = Rubik::REPL::Pruner::Rules.apply_plan(mutated, skewed, target_tokens: 1_000_000, config: {})
+    assert_nil skew_result, "stale-op skew turning a mixed plan into all-drop must be rejected"
+    assert_includes skew_reason, "drops 2/2"
+    assert_equal mutated_original, mutated
+
+    # 2-op stale-op skew: a 50/50 plan (1 drop + 1 summarize) whose summarize
+    # op goes stale narrows to 1/1 effective drop — still rejected because
+    # the original plan was multi-op.
+    mutated_two = window.map do |r|
+      r[:tool_call_id] == "c2" ? r.merge(content: "rewritten output after plan") : r
+    end
+    mutated_two_original = Marshal.load(Marshal.dump(mutated_two))
+    skewed_two = {
+      "ops" => [
+        { "op" => "drop", "id" => ids[0] },
+        { "op" => "summarize", "id" => ids[1], "text" => summary }
+      ]
+    }
+    two_result, two_reason = Rubik::REPL::Pruner::Rules.apply_plan(mutated_two, skewed_two, target_tokens: 1_000_000, config: {})
+    assert_nil two_result, "2-op mixed plan narrowed by stale summarize must be rejected"
+    assert_includes two_reason, "drops 1/1"
+    assert_equal mutated_two_original, mutated_two
+  end
+
   # ---- uygulama --------------------------------------------------------------
 
   def test_apply_plan_drops_and_summarizes_with_pruned_summary_rows
@@ -158,10 +270,11 @@ class TestPrunerRules < Minitest::Test
     mutated = window.map do |r|
       r[:tool_call_id] == "c2" ? r.merge(content: "rewritten output entirely") : r
     end
-    plan = { "ops" => [{ "op" => "drop", "id" => stable_id }, { "op" => "drop", "id" => stale_id }] }
+    plan = { "ops" => [{ "op" => "summarize", "id" => stable_id, "text" => "Kept summary of step 1 output and result." },
+                       { "op" => "drop", "id" => stale_id }] }
     candidate, receipt = Rubik::REPL::Pruner::Rules.apply_plan(mutated, plan, target_tokens: 1_000_000, config: {})
     assert candidate, "one surviving op still applies"
-    assert_equal 1, receipt[:dropped]
+    assert_equal 1, receipt[:summarized]
     assert_equal 1, receipt[:skipped_stale], "the op whose unit content drifted is skipped, not guessed"
   end
 
@@ -265,6 +378,15 @@ class TestPrunerRules < Minitest::Test
     assert_includes brief, "Do not spawn anything", "single-purpose closer"
     prunable = units.find { |u| !u[:protected?] }
     assert_includes brief, prunable[:rows].first[:content], "prunable units render FULL content"
+  end
+
+  def test_brief_communicates_drop_cap_and_summarize_preference
+    units = Rubik::REPL::Pruner::Rules.build_units(window_with_tools(8))
+    brief = Rubik::REPL::Pruner::Brief.build(units: units, ceiling: 30_000, target_tokens: 10_000, trigger_ratio: 0.6)
+    assert_includes brief, "Prefer SUMMARIZE over DROP"
+    assert_includes brief, "Drop cap:"
+    assert_includes brief, "50%"
+    assert_includes brief, "all-drop multi-op plans are rejected"
   end
 
   def test_brief_truncates_keep_units_to_a_preview

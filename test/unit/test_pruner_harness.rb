@@ -337,6 +337,30 @@ class TestPrunerHarness < Minitest::Test
     assert_nil h.take_applicable_plan!(window)
   end
 
+  def test_all_drop_multi_op_plan_rejected_and_logged_without_mutating_window
+    window = big_window(8)
+    before = Marshal.load(Marshal.dump(window))
+    units = Rubik::REPL::Pruner::Rules.build_units(window)
+    prunable = units.reject { |u| u[:protected?] }
+    all_drop_json = JSON.generate({ "ops" => [{ "op" => "drop", "id" => prunable[0][:id] },
+                                              { "op" => "drop", "id" => prunable[1][:id] }] })
+    dmesg_lines = []
+    dmesg = Object.new
+    dmesg.define_singleton_method(:log) { |source, level, msg| dmesg_lines << "[#{source}:#{level}] #{msg}" }
+    shell = FakeShell.new(window, 4_000)
+    sup = FakeSup.new(result: all_drop_json)
+    h = Rubik::REPL::Pruner::Harness.new(shell: shell, event_bus: BusSpy.new, supervisor: sup, dmesg: dmesg)
+
+    envelope, = stage!(h)
+    run_job!(h, envelope)
+    assert_equal :rejected, h.gate.completion_event(completion_event("pruner-1"))
+    assert_equal "failed: rejected", h.gate.status_bits[:last_receipt]
+    assert_nil h.take_applicable_plan!(window)
+    assert_equal before, shell.conversation_history
+    assert dmesg_lines.any? { |line| line.include?("drops 2/2") && line.include?("prefer summarize") },
+           "expected dmesg to log drop-cap rejection reason, got #{dmesg_lines.inspect}"
+  end
+
   def test_incomplete_and_foreign_completions_are_ignored
     window = big_window
     h = harness(window: window, result: nil)
