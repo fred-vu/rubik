@@ -18,10 +18,6 @@ module Rubik
           push(fiber, value: exc)
         end
 
-        def track_waiter(thread)
-          @mutex.synchronize { @waiter_threads << thread unless @closed }
-        end
-
         def nap(duration)
           park_fiber { |fiber, gen| @timers.add(monotonic + duration, fiber, true, gen) }
           true

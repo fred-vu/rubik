@@ -27,31 +27,41 @@ module Rubik
       # the REST of that ensure, so the tail lives in its own nested ensure
       # (otherwise a second Ctrl-C mid-drain could leave the scheduler
       # installed on the thread, hanging every later boundary).
-      def open(&)
+      def open(drain_timeout: nil, &)
         return yield if ::Thread.current.thread_variable_get(ACTIVE_KEY)
 
         loop = EventLoop.new
         scheduler = Scheduler.new(loop)
         drain_error = nil
+        deadline = drain_timeout ? ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + drain_timeout : nil
+        drain_timed_out = false
 
         ::Fiber.set_scheduler(scheduler)
         ::Thread.current.thread_variable_set(ACTIVE_KEY, scheduler)
         begin
-          result, body_error = loop.run(&)
+          result, body_error = loop.run(deadline: deadline, &)
+        rescue DrainTimeoutError => e
+          drain_timed_out = true
+          drain_error = e
         ensure
           begin
-            begin
-              loop.run_until_drained
-            rescue ::Exception => e # rubocop:disable Lint/RescueException -- cleanup isolation; re-raised below
-              drain_error = e
-              Rubik::Log.warn(:concurrency, "#{e.class} during drain; finishing drain")
+            unless drain_timed_out
               begin
-                loop.run_until_drained
-              rescue ::Exception => e2 # rubocop:disable Lint/RescueException -- second failure: abandon the drain
-                Rubik::Log.warn(:concurrency, "#{e2.class} during second drain; abandoning remaining work")
+                loop.run_until_drained(deadline: deadline)
+              rescue DrainTimeoutError => e
+                drain_error = e
+              rescue ::Exception => e # rubocop:disable Lint/RescueException -- cleanup isolation; re-raised below
+                drain_error = e
+                Rubik::Log.warn(:concurrency, "#{e.class} during drain; finishing drain")
+                begin
+                  loop.run_until_drained(deadline: deadline)
+                rescue ::Exception => e2 # rubocop:disable Lint/RescueException -- second failure: abandon the drain
+                  Rubik::Log.warn(:concurrency, "#{e2.class} during second drain; abandoning remaining work")
+                end
               end
             end
           ensure
+            spawn_errors = loop.spawn_errors.dup
             ::Thread.current.thread_variable_set(ACTIVE_KEY, nil)
             ::Fiber.set_scheduler(nil)
             loop.shutdown
@@ -61,7 +71,7 @@ module Rubik
         raise body_error if body_error
         raise drain_error if drain_error
 
-        errors = loop.spawn_errors.sort_by(&:first)
+        errors = spawn_errors.sort_by(&:first)
         errors.each do |(ordinal, error)|
           Rubik::Log.warn(:concurrency, "spawned fiber ##{ordinal} failed: #{error.class}: #{error.message}")
         end

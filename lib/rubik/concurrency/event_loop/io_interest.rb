@@ -10,6 +10,7 @@ module Rubik
         # is the ready-event mask (0 when the timeout elapsed — falsy, which is
         # what IO#wait_readable reports to callers like Net::HTTP).
         def wait_io(io, interests, timeout)
+          enforce_io_waiter_limit! unless @io_waiters.key?(io)
           fiber = ::Fiber.current
           gen = (@gen[fiber] += 1)
           slot = (@io_waiters[io] ||= { read: {}, write: {} })
@@ -72,7 +73,7 @@ module Rubik
 
         private
 
-        def select_or_wait
+        def select_or_wait(deadline: nil)
           read_set = @io_waiters.each_with_object([]) do |(io, slot), acc|
             acc << io unless slot[:read].empty?
           end
@@ -80,7 +81,14 @@ module Rubik
             acc << io unless slot[:write].empty?
           end
           read_set << @wake_read
-          timeout = @timers.next_gap(monotonic)
+          now = monotonic
+          timeout = @timers.next_gap(now)
+          if deadline
+            remaining = deadline - now
+            return if remaining <= 0
+
+            timeout = timeout ? [timeout, remaining].min : remaining
+          end
 
           ready = safe_select(read_set, write_set, timeout)
           return if ready == :retry

@@ -3,6 +3,7 @@
 require_relative "errors"
 require_relative "timers"
 require_relative "dns_pool"
+require_relative "process_waiter"
 require_relative "event_loop/io_interest"
 require_relative "event_loop/timers_and_parking"
 require_relative "event_loop/lifecycle"
@@ -48,17 +49,30 @@ module Rubik
       # explicitly by the owning fiber's ensure.
       STICKY = :sticky
 
+      # Maximum fiber resumes per run_batch slice before yielding back to
+      # check due timers and drain deadlines (prevents timer starvation).
+      BATCH_QUANTUM = 64
+
+      # Windows Winsock IO.select FD_SETSIZE default is 64 descriptors;
+      # reserve 1 slot for @wake_read so safe_select never trips Errno::EINVAL.
+      WINDOWS_FD_SETSIZE = 64
+      WINDOWS_IO_WAITER_LIMIT = WINDOWS_FD_SETSIZE - 1
+
       include IoInterest
       include TimersAndParking
       include Lifecycle
 
-      attr_reader :spawn_errors
+      attr_reader :spawn_errors, :process_waiter_pool, :io_waiter_limit
 
-      def initialize
+      def initialize(max_process_waiters: ProcessWaiter::Pool::DEFAULT_MAX_WORKERS,
+                     io_waiter_limit: default_io_waiter_limit)
         @mutex = ::Mutex.new
         @runnable = []       # [[fiber, resume_value, park_generation]] — guarded by @mutex
         @parked = {}         # fiber => generation (block-hook parks) — guarded
-        @waiter_threads = [] # process-wait threads — guarded
+        @max_process_waiters = max_process_waiters
+        @process_waiter_pool = nil
+        @io_waiter_limit = io_waiter_limit
+        @io_waiter_warned = false
         # Stale timers (fiber re-parked or resumed since registration) must
         # not gate draining — @gen is bumped on every resume, so any of this
         # fiber's outstanding registrations becomes inert at that moment.
@@ -121,12 +135,63 @@ module Rubik
         ::Addrinfo.getaddrinfo(hostname, nil).map(&:ip_address).uniq
       end
 
+      # Blocking process wait runs on a bounded ProcessWaiter::Pool worker so
+      # many concurrent subprocesses never spawn unbounded OS threads (#1344).
+      def wait_process(pid)
+        pool = (@process_waiter_pool ||= ProcessWaiter::Pool.new(self, max_workers: @max_process_waiters))
+        pool.wait(pid)
+      end
+
       # True while this thread is inside run/run_until_drained (a boundary
       # is draining). Timeout deadlines are fiber-native only in this
       # window — outside it no loop consumes the timers, so the patch falls
       # back to the stock Timeout watchdog.
       def draining?
         !@closed && !@loop_thread.nil?
+      end
+
+      private
+
+      def runnable?
+        @mutex.synchronize { !@runnable.empty? }
+      end
+
+      def pending_work_snapshot
+        @mutex.synchronize do
+          { runnable: @runnable.size, parked: @parked.size, timers: @timers.size,
+            io_waiters: @io_waiters.size, live: @live.size }
+        end
+      end
+
+      def raise_drain_timeout!
+        raise DrainTimeoutError, "event loop drain timed out with pending work: #{pending_work_snapshot.inspect}"
+      end
+
+      def default_io_waiter_limit
+        ::Gem.win_platform? ? WINDOWS_IO_WAITER_LIMIT : nil
+      end
+
+      # Enforces the platform IO.select FD_SETSIZE cap (issue #1343): warns
+      # once at 80% capacity and raises an actionable IoWaiterLimitError before
+      # IO.select would fail with raw Errno::EINVAL.
+      def enforce_io_waiter_limit!
+        return unless @io_waiter_limit
+
+        next_count = @io_waiters.size + 1
+        if next_count > @io_waiter_limit
+          raise IoWaiterLimitError,
+                "Cannot watch more than #{@io_waiter_limit} concurrent IOs " \
+                "(platform FD_SETSIZE=#{@io_waiter_limit + 1} reserves 1 slot for the wake pipe). " \
+                "To fix, pass concurrency: to Rubik::Concurrency.map or reduce concurrent IO handles."
+        end
+
+        warn_threshold = [(@io_waiter_limit * 0.8).floor, 1].max
+        return if @io_waiter_warned || next_count < warn_threshold
+
+        @io_waiter_warned = true
+        Rubik::Log.warn(:concurrency,
+                        "io_waiters approaching platform IO.select limit " \
+                        "(#{next_count}/#{@io_waiter_limit}; FD_SETSIZE=#{@io_waiter_limit + 1})")
       end
     end
   end

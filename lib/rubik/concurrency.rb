@@ -25,6 +25,12 @@ module Rubik
   # never land in another fiber's frame or in post-shutdown runner code
   # (concurrency/fiber_timeout.rb). Escape hatch: RUBIK_FIBER_SCHEDULER=off
   # degrades every boundary to plain sequential execution.
+  #
+  # Production adoption (issue #1341): Rubik::Concurrency.map is the active
+  # production I/O fan-out path, starting with parallel MCP server boot
+  # handshakes in lib/rubik/mcp/boot_run.rb. Call-site presence is guarded by
+  # test/unit/test_concurrency_adoption_guard.rb so production adoption cannot
+  # silently drop to zero without an explicit decision.
   module Concurrency
     module_function
 
@@ -33,8 +39,8 @@ module Rubik
     # before the block returns. Returns the block's value; errors surface
     # per Boundary.open's drain-then-raise policy. Nested calls reuse the
     # outer boundary. The scheduler is always uninstalled on exit.
-    def silently(&block)
-      disabled? ? block.call : Boundary.open(&block)
+    def silently(drain_timeout: nil, &block)
+      disabled? ? block.call : Boundary.open(drain_timeout: drain_timeout, &block)
     end
 
     # Ordered fan-out: runs the block for every item concurrently and

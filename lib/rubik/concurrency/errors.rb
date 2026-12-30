@@ -6,6 +6,14 @@ module Rubik
   module Concurrency
     class Error < Rubik::Error; end
 
+    # Raised when EventLoop#run_until_drained / Boundary.open exceeds an
+    # explicit drain timeout/deadline while fibers remain pending.
+    class DrainTimeoutError < Error; end
+
+    # Raised when @io_waiters would exceed the platform IO.select FD_SETSIZE
+    # ceiling (e.g. Windows FD_SETSIZE=64 minus 1 slot for the wake pipe).
+    class IoWaiterLimitError < Error; end
+
     # Raised into a fiber interrupted through the Ruby 4.0 fiber_interrupt
     # hook (a safety net — a healthy boundary drains every fiber before
     # close, so this only surfaces when teardown must cut work short).

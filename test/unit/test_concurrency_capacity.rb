@@ -5,16 +5,21 @@ require "socket"
 require "net/http"
 require_relative "../../lib/rubik/concurrency"
 
-# Issue #151: Quiet Concurrency Scheduler capacity and resilience:
+# Issues #151, #1345: Quiet Concurrency Scheduler capacity and resilience:
 # 1. 100 concurrent requests to a controlled local endpoint.
 # 2. 1000 concurrent requests to a controlled local endpoint.
-# 3. Timeout and cancel handling without hanging or leaking fibers.
-# 4. Graceful skip if network/socket capability is restricted.
+# 3. Deterministic concurrency-overlap proof (in-flight server concurrency &
+#    cumulative latency > wall-clock elapsed).
+# 4. Timeout and cancel handling without hanging or leaking fibers.
+# 5. Graceful skip if network/socket capability is restricted.
 class TestConcurrencyCapacity < Minitest::Test
   def setup
     @server = nil
     @workers = []
     @running = false
+    @flight_lock = Mutex.new
+    @in_flight = 0
+    @peak_in_flight = 0
   end
 
   def teardown
@@ -39,11 +44,14 @@ class TestConcurrencyCapacity < Minitest::Test
 
     port = @server.addr[1]
     @running = true
+    @in_flight = 0
+    @peak_in_flight = 0
     # Worker pool to accept incoming connections concurrently
     @workers = 8.times.map do
       Thread.new do
         while @running
           sock = nil
+          counted = false
           begin
             accepted = @server.accept_nonblock(exception: false)
             if accepted == :wait_readable
@@ -51,6 +59,11 @@ class TestConcurrencyCapacity < Minitest::Test
               next
             end
             sock = accepted
+            @flight_lock.synchronize do
+              @in_flight += 1
+              @peak_in_flight = @in_flight if @in_flight > @peak_in_flight
+              counted = true
+            end
             # Consume the complete GET request before responding (Windows RST).
             while (header = sock.gets)
               break if header == "\r\n"
@@ -60,12 +73,29 @@ class TestConcurrencyCapacity < Minitest::Test
           rescue StandardError
             break unless @running
           ensure
+            @flight_lock.synchronize { @in_flight -= 1 } if counted
             sock&.close
           end
         end
       end
     end
     port
+  end
+
+  # Issue #384 & #1345: In serial CI (RUBIK_TEST_PERF_RELAX unset), enforce the
+  # tightened perf budget. Under parallel load (RUBIK_TEST_PERF_RELAX set),
+  # warn and enforce a generous gross-regression ceiling so catastrophic stalls
+  # still fail instead of being silently report-only.
+  def assert_perf_budget(measured, serial:, relaxed:, label:)
+    if ENV["RUBIK_TEST_PERF_RELAX"]
+      warn "issue #384/#1345: #{label} budget relaxed under parallel load " \
+           "(measured #{measured.round(3)}s, gross ceiling #{relaxed}s)"
+      assert_operator measured, :<, relaxed,
+                      "#{label} exceeded relaxed gross-regression ceiling (#{measured.round(3)}s >= #{relaxed}s)"
+    else
+      assert_operator measured, :<, serial,
+                      "#{label} exceeded serial perf budget (#{measured.round(3)}s >= #{serial}s)"
+    end
   end
 
   def test_100_concurrent_requests_succeed_with_subsecond_latency
@@ -83,23 +113,19 @@ class TestConcurrencyCapacity < Minitest::Test
     total_time = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
 
     assert_equal(100, results.count { |r| r == "ok" })
-    # issue #384: load-dependent budget — report-only under parallel load (RUBIK_TEST_PERF_RELAX); full serial suite keeps the hard budget.
-    if ENV["RUBIK_TEST_PERF_RELAX"]
-      warn "issue #384: 100-req wall budget relaxed under parallel load (measured #{total_time.round(3)}s)"
-    else
-      assert_operator total_time, :<, 3.0, "100 requests must complete in < 3.0s"
-    end
+    assert_equal 100, latencies.size
+    # Deterministic structural overlap checks (always enforced, even under RUBIK_TEST_PERF_RELAX).
+    assert_operator @peak_in_flight, :>=, 2, "100 concurrent requests must overlap in flight on the server"
+    assert_operator latencies.sum, :>, total_time * 2.0,
+                    "cumulative per-request latency (#{latencies.sum.round(3)}s) must exceed 2x wall time (#{total_time.round(3)}s)"
+
+    assert_perf_budget(total_time, serial: 1.5, relaxed: 10.0, label: "100-req wall")
 
     sorted = latencies.sort
     p50 = sorted[(sorted.size * 0.50).to_i]
     p95 = sorted[(sorted.size * 0.95).to_i]
-    # issue #384: load-dependent budget — report-only under parallel load; full serial suite keeps the hard budgets.
-    if ENV["RUBIK_TEST_PERF_RELAX"]
-      warn "issue #384: 100-req latency budgets relaxed under parallel load (measured p50=#{p50.round(3)}s p95=#{p95.round(3)}s)"
-    else
-      assert_operator p50, :<, 0.5, "p50 latency should be under 500ms"
-      assert_operator p95, :<, 1.0, "p95 latency should be under 1.0s"
-    end
+    assert_perf_budget(p50, serial: 0.35, relaxed: 5.0, label: "100-req p50 latency")
+    assert_perf_budget(p95, serial: 0.75, relaxed: 8.0, label: "100-req p95 latency")
   end
 
   def test_1000_concurrent_requests_scale_cleanly
@@ -123,23 +149,45 @@ class TestConcurrencyCapacity < Minitest::Test
     total_time = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
 
     assert_equal(1000, results.count { |r| r == "ok" })
-    # issue #384: load-dependent budget — report-only under parallel load (RUBIK_TEST_PERF_RELAX); full serial suite keeps the hard budget.
-    if ENV["RUBIK_TEST_PERF_RELAX"]
-      warn "issue #384: 1000-req wall budget relaxed under parallel load (measured #{total_time.round(3)}s)"
-    else
-      assert_operator total_time, :<, 6.0, "1000 requests must complete in < 6.0s (measured ~1s)"
-    end
+    assert_equal 1000, latencies.size
+    # Deterministic structural overlap checks (always enforced).
+    assert_operator @peak_in_flight, :>=, 2, "1000 concurrent requests must overlap in flight on the server"
+    assert_operator latencies.sum, :>, total_time * 2.0,
+                    "cumulative per-request latency (#{latencies.sum.round(3)}s) must exceed 2x wall time (#{total_time.round(3)}s)"
+
+    # Tightened from 6.0s -> 3.5s (measured ~0.9-1.1s serially); relaxed ceiling 25.0s catches gross stalls.
+    assert_perf_budget(total_time, serial: 3.5, relaxed: 25.0, label: "1000-req wall")
 
     sorted = latencies.sort
     p50 = sorted[(sorted.size * 0.50).to_i]
     p95 = sorted[(sorted.size * 0.95).to_i]
-    # issue #384: load-dependent budget — report-only under parallel load; full serial suite keeps the hard budgets.
-    if ENV["RUBIK_TEST_PERF_RELAX"]
-      warn "issue #384: 1000-req latency budgets relaxed under parallel load (measured p50=#{p50.round(3)}s p95=#{p95.round(3)}s)"
-    else
-      assert_operator p50, :<, 3.0, "p50 latency for 1000 reqs should be bounded"
-      assert_operator p95, :<, 5.5, "p95 latency for 1000 reqs should be bounded"
+    assert_perf_budget(p50, serial: 2.0, relaxed: 15.0, label: "1000-req p50 latency")
+    assert_perf_budget(p95, serial: 3.2, relaxed: 22.0, label: "1000-req p95 latency")
+  end
+
+  def test_concurrent_requests_overlap_in_flight_faster_than_sequential_sum
+    delay = 0.04
+    request_count = 16
+    sequential_sum = delay * request_count
+    port = start_local_server(delay: delay)
+    latencies = []
+
+    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    results = Rubik::Concurrency.map(request_count.times.to_a) do
+      req_t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      body = Net::HTTP.start("127.0.0.1", port, open_timeout: 2, read_timeout: 2,
+                                                write_timeout: 2, max_retries: 0) { |http| http.get("/").body }
+      latencies << (Process.clock_gettime(Process::CLOCK_MONOTONIC) - req_t0)
+      body
     end
+    total_time = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
+
+    assert_equal(request_count, results.count { |r| r == "ok" })
+    assert_operator @peak_in_flight, :>=, 2, "concurrent requests must overlap in flight on the server"
+    assert_operator latencies.sum, :>, total_time * 1.5,
+                    "concurrent overlap must keep wall time well below cumulative latency"
+    assert_perf_budget(total_time, serial: sequential_sum * 0.75, relaxed: 10.0,
+                                   label: "16x#{delay}s overlap wall")
   end
 
   def test_timeout_and_cancel_in_fibers_do_not_leak_or_hang
@@ -164,11 +212,7 @@ class TestConcurrencyCapacity < Minitest::Test
     elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
 
     assert timed_out, "read timeout should be raised"
-    # issue #384: load-dependent budget — report-only under parallel load (RUBIK_TEST_PERF_RELAX); full serial suite keeps the hard budget.
-    if ENV["RUBIK_TEST_PERF_RELAX"]
-      warn "issue #384: timeout-abort budget relaxed under parallel load (measured #{elapsed.round(3)}s)"
-    else
-      assert_operator elapsed, :<, 1.5, "timeout must abort promptly without waiting for the full 2.0s delay"
-    end
+    # Even under relaxed mode, 1.8s < 2.0s server delay proves timeout aborted early.
+    assert_perf_budget(elapsed, serial: 0.8, relaxed: 1.8, label: "timeout-abort")
   end
 end

@@ -20,6 +20,7 @@ module Rubik
             @spawn_errors << [ordinal, e]
           ensure
             @live.delete(fiber)
+            @gen.delete(fiber)
           end
           @live[fiber] = true
           push(fiber, value: nil)
@@ -29,7 +30,7 @@ module Rubik
         # Runs the boundary body as a fiber and drains everything it spawned.
         # Returns [body_result, body_error]; spawned-fiber errors live in
         # #spawn_errors for the boundary to raise after the fact.
-        def run(&body)
+        def run(deadline: nil, timeout: nil, &body)
           @loop_thread = ::Thread.current
           result = nil
           body_error = nil
@@ -38,22 +39,37 @@ module Rubik
             result = body.call
           rescue ::Exception => e # rubocop:disable Lint/RescueException -- re-raised by Boundary after drain
             body_error = e
+          ensure
+            @live.delete(runner)
+            @gen.delete(runner)
           end
           @live[runner] = true
           push(runner, value: nil)
-          run_until_drained
+          run_until_drained(deadline: deadline, timeout: timeout)
           [result, body_error]
         ensure
-          @live.delete(runner) if runner
+          if runner
+            @live.delete(runner)
+            @gen.delete(runner)
+          end
         end
 
-        def run_until_drained
+        def run_until_drained(deadline: nil, timeout: nil)
           @loop_thread = ::Thread.current
+          deadline ||= monotonic + timeout if timeout
           until idle?
+            raise_drain_timeout! if deadline && monotonic >= deadline
+
             run_batch
             break if idle?
 
-            select_or_wait
+            raise_drain_timeout! if deadline && monotonic >= deadline
+
+            if runnable?
+              fire_due_timers
+            else
+              select_or_wait(deadline: deadline)
+            end
           end
         end
 
@@ -63,31 +79,21 @@ module Rubik
         end
 
         # Idempotent teardown. Never raises (mirrors Platform::IoDrain):
-        # stops the DNS pool, joins process-wait threads with a bounded
-        # timeout, kills stragglers, closes the self-pipe, and reports any
-        # pending work left behind by an abandoned drain instead of hiding it.
+        # stops the DNS and process-waiter pools (joining with a bounded
+        # timeout and killing stragglers), closes the self-pipe, and reports
+        # any pending work left behind by an abandoned drain instead of hiding it.
         def shutdown
-          waiters = nil
           @mutex.synchronize do
             return if @closed
 
             @closed = true
-            waiters = @waiter_threads.dup
-            @waiter_threads.clear
           end
           @dns_pool&.shutdown
-          waiters.each do |thread|
-            thread.join(0.1)
-            thread.kill if thread.alive?
-          rescue StandardError
-            nil
-          end
-          leak = nil
-          @mutex.synchronize do
-            leak = { runnable: @runnable.size, parked: @parked.size, timers: @timers.size,
-                     io_waiters: @io_waiters.size, live: @live.size }
-          end
+          @process_waiter_pool&.shutdown
+          leak = pending_work_snapshot
           Rubik::Log.warn(:concurrency, "event loop closed with pending work: #{leak.inspect}") if leak.values.sum.positive?
+          @gen.clear
+          @spawn_errors.clear
           [@wake_read, @wake_write].each do |io|
             io.close unless io.closed?
           rescue StandardError
@@ -98,9 +104,12 @@ module Rubik
         private
 
         def run_batch
-          while (item = @mutex.synchronize { @runnable.shift })
+          resumed = 0
+          while resumed < BATCH_QUANTUM && (item = @mutex.synchronize { @runnable.shift })
             fiber, value, generation = item
             next if generation && @gen[fiber] != generation
+
+            resumed += 1
 
             # A resumed fiber is definitionally no longer parked; dropping the
             # registration here keeps interrupt-style wakes from leaking parks.
@@ -113,7 +122,7 @@ module Rubik
             begin
               fiber.resume(value)
             rescue ::FiberError
-              nil # stale wakeup for a finished fiber
+              @gen.delete(fiber) # stale wakeup for a finished fiber
             rescue StandardError => e
               # A failure of the resume machinery itself (not the fiber's block
               # — those are captured in spawn_fiber): record it so the
