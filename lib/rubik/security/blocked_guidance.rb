@@ -125,6 +125,8 @@ module Rubik
         cmd = err.respond_to?(:blocked_command) ? err.blocked_command : nil
         cmd = Rubik::Security.display_command(cmd) if cmd
         rule = err.respond_to?(:rule_name) ? err.rule_name : nil
+        reason = err.respond_to?(:classification_reason) ? err.classification_reason.to_s.strip : ""
+        reason = Rubik::Security.display_command(reason) unless reason.empty?
         {
           cmd: cmd,
           rule: rule,
@@ -134,6 +136,7 @@ module Rubik
           # #message — never discard it behind "rule: unknown". Defense in depth:
           # escape control chars even if a raise site forgets to.
           message: Rubik::Security.display_command(err.message),
+          reason: reason,
           structural: cmd || rule,
           catastrophic: catastrophic?(err)
         }
@@ -202,12 +205,19 @@ module Rubik
       end
 
       def self.render_classifier_error(ctx)
-        [
+        lines = [
           "Security blocked: #{ctx[:message]}",
-          "The command AST could not be evaluated (classifier error), so the command was not classified.",
-          "If genuinely required and safe, the operator can allowlist the exact simple command once:",
-          "  !allow-cmd add #{ctx[:quoted]}"
+          "The command AST could not be evaluated (classifier error), so the command was not classified."
         ]
+        reason = ctx[:reason].to_s
+        lines << "Cause: #{reason}" unless reason.empty?
+        if "#{reason} #{ctx[:message]}".match?(/parser unavailable|grammar/i)
+          lines << "The required tree-sitter grammar/parser is unavailable (check network access, local grammar cache, or retry after cooldown)."
+        end
+        lines << "If genuinely required and safe, the operator can allowlist the exact simple command once:"
+        lines << "  !allow-cmd add #{ctx[:quoted]}"
+        lines << "Report this classifier failure to the operator and stop retrying."
+        lines
       end
 
       def self.render_parse_ambiguous(ctx)

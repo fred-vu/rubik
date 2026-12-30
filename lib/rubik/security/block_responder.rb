@@ -187,6 +187,7 @@ module Rubik
           rule_name: "classifier_error",
           probe_like: probe_shape?(cmd_str),
           segment_report: nil,
+          classification_reason: "#{error.class}: #{display_command(error.message)}",
           capability: ApprovalBroker.normalize_capability(cmd_str),
           broker_eligible: false,
           catastrophic: @fallback_regex_match.call(cmd_str)

@@ -370,13 +370,24 @@ class TestGuardClassifierFailClosed < Minitest::Test
           real_parser.call(requested_lang)
         end
 
-        Rubik::AST::GrammarPack.stub(:parser, flaky_parser) do
-          assert_raises(Rubik::Error, lang) do
-            Rubik::Security::Classifier.classify(command, shell: lang)
+        now = 100.0
+        with_monotonic_clock(-> { now }) do
+          Rubik::AST::GrammarPack.stub(:parser, flaky_parser) do
+            assert_raises(Rubik::Error, lang) do
+              Rubik::Security::Classifier.classify(command, shell: lang)
+            end
+            # Within cooldown window, fail fast without re-invoking GrammarPack.parser.
+            assert_raises(Rubik::Error, lang) do
+              Rubik::Security::Classifier.classify(command, shell: lang)
+            end
+            assert_equal 1, attempts, "#{lang} must not retry during cooldown"
+
+            # After cooldown expires, security parser retries automatically and recovers.
+            now += Rubik::AST::ParserFailureCache::TRANSIENT_RETRY_BASE_SECONDS
+            res = Rubik::Security::Classifier.classify(command, shell: lang)
+            assert_equal :readonly, res.classification, lang
+            assert_equal 2, attempts, lang
           end
-          res = Rubik::Security::Classifier.classify(command, shell: lang)
-          assert_equal :readonly, res.classification, lang
-          assert_equal 2, attempts, lang
         end
       end
     end
@@ -396,27 +407,37 @@ class TestGuardClassifierFailClosed < Minitest::Test
       real_parser.call(lang)
     end
 
+    now = 100.0
     Rubik::AST::TreeSitterExtractor.clear_parsers!
-    Rubik::AST::GrammarPack.stub(:parser, flaky_parser) do
-      # Security classifier lookups use cache_failure: false so @failed_parsers stays clean.
-      ["bash", "powershell"].each do |lang|
-        assert_nil Rubik::AST::TreeSitterExtractor.parser_for(lang, cache_failure: false)
+    with_monotonic_clock(-> { now }) do
+      Rubik::AST::GrammarPack.stub(:parser, flaky_parser) do
+        # Security classifier lookups use cache_failure: false so @failed_parsers stays clean.
+        ["bash", "powershell"].each do |lang|
+          assert_nil Rubik::AST::TreeSitterExtractor.parser_for(lang, cache_failure: false)
+          assert_nil Rubik::AST::TreeSitterExtractor.parser_for(lang, cache_failure: false)
+          assert_equal 1, attempts[lang], "#{lang} must fail fast during cooldown"
+        end
+        failed = Rubik::AST::TreeSitterExtractor.instance_variable_get(:@failed_parsers)
+        refute failed.key?("bash"), "bash must not be negative-memoized"
+        refute failed.key?("powershell"), "powershell must not be negative-memoized"
+
+        # Polyglot default (cache_failure: true) still negative-memoizes within a batch.
+        assert_nil Rubik::AST::TreeSitterExtractor.parser_for("python")
+        assert_nil Rubik::AST::TreeSitterExtractor.parser_for("python")
+        assert_equal 1, attempts["python"], "polyglot failure must be memoized until retry_failed_parsers!"
+        assert failed.key?("python")
+
+        # After cooldown expires, security parsers automatically retry without retry_failed_parsers!,
+        # while polyglot default remains permanently negative-memoized.
+        now += Rubik::AST::ParserFailureCache::TRANSIENT_RETRY_BASE_SECONDS
+        assert_nil Rubik::AST::TreeSitterExtractor.parser_for("python")
+        assert_equal 1, attempts["python"], "polyglot failure must remain cached past security cooldown"
+
+        refute_nil Rubik::AST::TreeSitterExtractor.parser_for("bash", cache_failure: false)
+        refute_nil Rubik::AST::TreeSitterExtractor.parser_for("powershell", cache_failure: false)
+        assert_equal 2, attempts["bash"]
+        assert_equal 2, attempts["powershell"]
       end
-      failed = Rubik::AST::TreeSitterExtractor.instance_variable_get(:@failed_parsers)
-      refute failed.key?("bash"), "bash must not be negative-memoized"
-      refute failed.key?("powershell"), "powershell must not be negative-memoized"
-
-      # Polyglot default (cache_failure: true) still negative-memoizes within a batch.
-      assert_nil Rubik::AST::TreeSitterExtractor.parser_for("python")
-      assert_nil Rubik::AST::TreeSitterExtractor.parser_for("python")
-      assert_equal 1, attempts["python"], "polyglot failure must be memoized until retry_failed_parsers!"
-      assert failed.key?("python")
-
-      # Security parsers immediately retry and succeed without retry_failed_parsers!.
-      refute_nil Rubik::AST::TreeSitterExtractor.parser_for("bash", cache_failure: false)
-      refute_nil Rubik::AST::TreeSitterExtractor.parser_for("powershell", cache_failure: false)
-      assert_equal 2, attempts["bash"]
-      assert_equal 2, attempts["powershell"]
     end
   ensure
     Rubik::AST::TreeSitterExtractor.clear_parsers!
@@ -442,14 +463,25 @@ class TestGuardClassifierFailClosed < Minitest::Test
           real_parser.call(requested_lang)
         end
 
-        Rubik::AST::GrammarPack.stub(:parser, flaky_parser) do
-          error = assert_raises(Rubik::Security::BlockedWriteError, shell_hint) do
-            @guard.verify_command_safety!(command, shell: shell_hint)
-          end
-          assert_equal :classifier_error, error.kind, shell_hint
+        now = 100.0
+        with_monotonic_clock(-> { now }) do
+          Rubik::AST::GrammarPack.stub(:parser, flaky_parser) do
+            error = assert_raises(Rubik::Security::BlockedWriteError, shell_hint) do
+              @guard.verify_command_safety!(command, shell: shell_hint)
+            end
+            assert_equal :classifier_error, error.kind, shell_hint
+            assert_includes error.classification_reason.to_s, "tree-sitter parser unavailable"
 
-          assert @guard.verify_command_safety!(command, shell: shell_hint), shell_hint
-          assert_equal 2, attempts, shell_hint
+            # Cooldown keeps subsequent calls fast-failing without hitting GrammarPack.parser.
+            assert_raises(Rubik::Security::BlockedWriteError, shell_hint) do
+              @guard.verify_command_safety!(command, shell: shell_hint)
+            end
+            assert_equal 1, attempts, shell_hint
+
+            now += Rubik::AST::ParserFailureCache::TRANSIENT_RETRY_BASE_SECONDS
+            assert @guard.verify_command_safety!(command, shell: shell_hint), shell_hint
+            assert_equal 2, attempts, shell_hint
+          end
         end
       end
     end
@@ -457,7 +489,133 @@ class TestGuardClassifierFailClosed < Minitest::Test
     Rubik::AST::TreeSitterExtractor.clear_parsers!
   end
 
+  def test_transient_parser_cooldown_backs_off_exponentially_and_resets_on_recovery
+    skip "tree-sitter unavailable" unless Rubik::AST::TreeSitterExtractor.available?
+
+    real_parser = Rubik::AST::GrammarPack.method(:parser)
+    attempts = 0
+    fail_until = 4
+    flaky_parser = lambda do |lang|
+      attempts += 1
+      raise StandardError, "download timeout" if attempts <= fail_until
+
+      real_parser.call(lang)
+    end
+
+    now = 0.0
+    Rubik::AST::TreeSitterExtractor.clear_parsers!
+    with_monotonic_clock(-> { now }) do
+      Rubik::AST::GrammarPack.stub(:parser, flaky_parser) do
+        # Attempt 1 fails -> 15s cooldown.
+        assert_nil Rubik::AST::TreeSitterExtractor.parser_for("bash", cache_failure: false)
+        assert_equal 1, attempts
+        now = 14.9
+        assert_nil Rubik::AST::TreeSitterExtractor.parser_for("bash", cache_failure: false)
+        assert_equal 1, attempts
+
+        # Attempt 2 fails at t=15.0 -> 30s cooldown (until t=45.0).
+        now = 15.0
+        assert_nil Rubik::AST::TreeSitterExtractor.parser_for("bash", cache_failure: false)
+        assert_equal 2, attempts
+        now = 44.9
+        assert_nil Rubik::AST::TreeSitterExtractor.parser_for("bash", cache_failure: false)
+        assert_equal 2, attempts
+
+        # Attempt 3 fails at t=45.0 -> 60s cooldown (capped, until t=105.0).
+        now = 45.0
+        assert_nil Rubik::AST::TreeSitterExtractor.parser_for("bash", cache_failure: false)
+        assert_equal 3, attempts
+        now = 104.9
+        assert_nil Rubik::AST::TreeSitterExtractor.parser_for("bash", cache_failure: false)
+        assert_equal 3, attempts
+
+        # Attempt 4 fails at t=105.0 -> 60s cooldown (still capped at max, until t=165.0).
+        now = 105.0
+        assert_nil Rubik::AST::TreeSitterExtractor.parser_for("bash", cache_failure: false)
+        assert_equal 4, attempts
+        now = 164.9
+        assert_nil Rubik::AST::TreeSitterExtractor.parser_for("bash", cache_failure: false)
+        assert_equal 4, attempts
+
+        # Attempt 5 succeeds at t=165.0 and resets backoff state.
+        now = 165.0
+        refute_nil Rubik::AST::TreeSitterExtractor.parser_for("bash", cache_failure: false)
+        assert_equal 5, attempts
+        transient = Rubik::AST::TreeSitterExtractor.instance_variable_get(:@transient_failures)
+        refute transient.key?("bash"), "successful load must clear transient failure backoff"
+      end
+    end
+  ensure
+    Rubik::AST::TreeSitterExtractor.clear_parsers!
+  end
+
+  def test_retry_failed_parsers_clears_transient_cooldown_immediately
+    skip "tree-sitter unavailable" unless Rubik::AST::TreeSitterExtractor.available?
+
+    real_parser = Rubik::AST::GrammarPack.method(:parser)
+    attempts = 0
+    flaky_parser = lambda do |lang|
+      attempts += 1
+      raise StandardError, "offline" if attempts == 1
+
+      real_parser.call(lang)
+    end
+
+    now = 10.0
+    Rubik::AST::TreeSitterExtractor.clear_parsers!
+    with_monotonic_clock(-> { now }) do
+      Rubik::AST::GrammarPack.stub(:parser, flaky_parser) do
+        assert_nil Rubik::AST::TreeSitterExtractor.parser_for("bash", cache_failure: false)
+        assert_equal 1, attempts
+
+        assert Rubik::AST::TreeSitterExtractor.retry_failed_parsers!
+        refute_nil Rubik::AST::TreeSitterExtractor.parser_for("bash", cache_failure: false)
+        assert_equal 2, attempts
+      end
+    end
+  ensure
+    Rubik::AST::TreeSitterExtractor.clear_parsers!
+  end
+
+  def test_blocked_guidance_classifier_error_stops_retrying_and_surfaces_parser_context
+    parser_err = Rubik::Security::BlockedWriteError.new(
+      "AST evaluation failed, so the command could not be classified; execution blocked (fail-closed): echo hi",
+      kind: :classifier_error,
+      blocked_command: "echo hi",
+      rule_name: "classifier_error",
+      classification_reason: "Rubik::Error: tree-sitter parser unavailable for bash",
+      capability: "echo hi",
+      broker_eligible: false
+    )
+    rendered = Rubik::Security::BlockedGuidance.render(parser_err)
+    assert rendered.lines.first.start_with?("Security blocked:")
+    assert_includes rendered, "Cause: Rubik::Error: tree-sitter parser unavailable for bash"
+    assert_includes rendered, "tree-sitter grammar/parser is unavailable"
+    assert_includes rendered, "stop retrying"
+    assert_includes rendered, '!allow-cmd add "echo hi"'
+
+    generic_err = Rubik::Security::BlockedWriteError.new(
+      "AST evaluation failed, so the command could not be classified; execution blocked (fail-closed): echo hi",
+      kind: :classifier_error,
+      blocked_command: "echo hi",
+      rule_name: "classifier_error",
+      capability: "echo hi",
+      broker_eligible: false
+    )
+    generic_rendered = Rubik::Security::BlockedGuidance.render(generic_err)
+    assert generic_rendered.lines.first.start_with?("Security blocked:")
+    assert_includes generic_rendered, "stop retrying"
+    refute_includes generic_rendered, "tree-sitter grammar/parser is unavailable"
+  end
+
   private
+
+  def with_monotonic_clock(clock_proc, &)
+    orig = Process.method(:clock_gettime)
+    Process.stub(:clock_gettime, lambda { |id, unit = :float_second|
+      id == Process::CLOCK_MONOTONIC ? clock_proc.call : orig.call(id, unit)
+    }, &)
+  end
 
   def with_thread_parser_cleared(key)
     previous = Thread.current[key]

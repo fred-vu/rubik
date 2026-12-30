@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "grammar_pack" # lazy-loaded tree_sitter_language_pack resolver (#871, #1301)
-
+require_relative "parser_failure_cache"
 require_relative "../log"
 require_relative "extraction_result"
 require_relative "treesitter/base_walker"
@@ -18,6 +18,8 @@ module Rubik
       @parser_generation = 0
       @generation_mutex = Mutex.new
       @failed_parsers = {}
+      @transient_failures = {}
+      @failure_cache = ParserFailureCache.new(failed_parsers: @failed_parsers, transient_failures: @transient_failures)
 
       LANGUAGE_MAP = {
         ".py" => { parser: "python", walker: TreeSitter::PythonWalker },
@@ -59,35 +61,31 @@ module Rubik
           LANGUAGE_MAP.keys
         end
 
-        # Pass cache_failure: false for security classifiers so transient errors retry (#1314).
+        # Pass cache_failure: false for security classifiers to retry after a bounded cooldown (#1314, #1330).
         def parser_for(lang_name, cache_failure: true)
-          generation, failed = @generation_mutex.synchronize { [@parser_generation, cache_failure && @failed_parsers.key?(lang_name)] }
-          return nil if failed
+          generation, blocked = @generation_mutex.synchronize { [@parser_generation, @failure_cache.blocked?(lang_name, cache_failure: cache_failure)] }
+          return nil if blocked
 
           if Thread.current[:rubik_ts_parser_generation] != generation
             Thread.current[:rubik_ts_parsers] = {}
             Thread.current[:rubik_ts_parser_generation] = generation
           end
           Thread.current[:rubik_ts_parsers][lang_name] ||= begin
-            GrammarPack.parser(lang_name)
+            parser = GrammarPack.parser(lang_name)
+            @generation_mutex.synchronize { @failure_cache.record_success(lang_name) }
+            parser
           rescue StandardError => e
-            @generation_mutex.synchronize { @failed_parsers[lang_name] = true } if cache_failure
-            Rubik::Log.warn(:ast, "tree-sitter parser unavailable for #{lang_name}: #{e.class}: #{e.message}")
+            Rubik::Log.warn(:ast, @generation_mutex.synchronize { @failure_cache.record_failure(lang_name, e, cache_failure: cache_failure) })
             nil
           end
         end
 
         def retry_failed_parsers!
-          failed = @generation_mutex.synchronize { !@failed_parsers.empty? }
-          @generation_mutex.synchronize { @failed_parsers.clear } if failed
-          failed
+          @generation_mutex.synchronize { @failure_cache.clear! }
         end
 
         def clear_parsers!
-          @generation_mutex.synchronize do
-            @parser_generation += 1
-            @failed_parsers.clear
-          end
+          @generation_mutex.synchronize { [@parser_generation += 1, @failure_cache.clear!] }
           GrammarPack.reset!
           Thread.current[:rubik_ts_parsers] = {}
         end
