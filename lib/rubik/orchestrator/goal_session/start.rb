@@ -2,6 +2,7 @@
 
 require "securerandom"
 
+require_relative "../../buffer/apply_contract"
 require_relative "../../config_reader"
 require_relative "../goal_state"
 require_relative "../goal_ledger"
@@ -57,6 +58,9 @@ module Rubik
 
           ctx.out.puts "[Rubik::Goal] Starting autonomous goal loop (Budget: #{goal_steps} steps) with #{routed[:role]} model (#{routed[:model]})..."
           ctx.out.puts "[Rubik::Goal] Target: #{goal_text}\n"
+          unless Rubik::Buffer::ApplyContract.model_can_apply?(shell_config: ctx.config, manager_config: nil)
+            ctx.out.puts "⚠️ [Rubik::Goal] buffer.model_can_apply is false: staged edits remain in the virtual buffer for operator review/apply (`!diff` / `!apply`)."
+          end
 
           orchestrator = build_goal_orchestrator(ctx, goal_state: goal_state, routed: routed, steps: goal_steps)
 

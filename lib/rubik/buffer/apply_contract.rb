@@ -19,9 +19,23 @@ module Rubik
       # tool rebuilt without a shell (ScopedRegistry branch workspaces) falls
       # back to the buffer manager's own config. Missing config keeps the
       # documented default (true).
-      def model_can_apply?(shell_config:, manager_config:)
+      def model_can_apply?(shell_config:, manager_config: nil)
         cfg = shell_config || manager_config
         Rubik::Config.get(cfg, "buffer.model_can_apply", true) != false
+      end
+
+      # Goal-mode preflight/completion contract under buffer.model_can_apply (issue #1337).
+      def goal_apply_contract(shell_config:, manager_config: nil, buffer_manager: nil)
+        allowed = model_can_apply?(shell_config: shell_config, manager_config: manager_config)
+        raw_dirty = buffer_manager&.dirty? ? buffer_manager.dirty_files : []
+        dirty_paths = raw_dirty.is_a?(Hash) ? raw_dirty.keys : Array(raw_dirty)
+        { model_can_apply: allowed, unapplied_edits_blocked: !allowed && dirty_paths.any?, dirty_files: dirty_paths }
+      end
+
+      def unapplied_goal_warning(dirty_files)
+        "⚠️ [Rubik::Goal] Completed with #{Array(dirty_files).size} unapplied edit(s) staged in the virtual buffer " \
+          "(buffer.model_can_apply: false). Disk-dependent verification/commits did not observe these edits — " \
+          "review with `!diff` and apply with `!apply`."
       end
 
       # Partial-apply report lines. `sync` (when given) receives the applied

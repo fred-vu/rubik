@@ -34,7 +34,7 @@ No tools are exposed in PLAN-ONLY mode — do NOT emit tool calls or JSON tool b
 </workspace_files>
 </workspace_status>
 
-<buffer_status dirty="true" auto_apply="manual">
+<buffer_status dirty="true" auto_apply="manual" model_can_apply="true">
   <dirty_files count="1">
     <file>dirty_file.rb</file>
   </dirty_files>

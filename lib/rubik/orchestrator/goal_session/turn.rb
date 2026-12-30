@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative "../../buffer/apply_contract"
 require_relative "../../log"
 require_relative "../../config_reader"
 require_relative "../../platform"
@@ -166,7 +167,16 @@ module Rubik
               # session recorder already stores the literal "!goal ..." for replay.
               record_pair.call(res[:output].to_s, streamed: res[:streamed] == true, tokens: res[:tokens])
 
-              ctx.out.puts "\nTip: Use `!diff` to review changes and `!apply` to commit to disk." if ctx.buffer_manager.dirty?
+              shell_cfg = ctx.respond_to?(:config) ? ctx.config : nil
+              manager_cfg = ctx.buffer_manager.respond_to?(:config) ? ctx.buffer_manager.config : nil
+              contract = Rubik::Buffer::ApplyContract.goal_apply_contract(
+                shell_config: shell_cfg, manager_config: manager_cfg, buffer_manager: ctx.buffer_manager
+              )
+              if contract[:unapplied_edits_blocked]
+                ctx.out.puts "\n#{Rubik::Buffer::ApplyContract.unapplied_goal_warning(contract[:dirty_files])}"
+              elsif ctx.buffer_manager.dirty?
+                ctx.out.puts "\nTip: Use `!diff` to review changes and `!apply` to commit to disk."
+              end
             end
           else
             # Başarısızlık eşlemesi yukarıdaki tek hata kanalından akar:

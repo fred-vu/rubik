@@ -23,17 +23,32 @@ module Rubik
     module Doctrine
       module_function
 
-      def operational_rules_xml(active_tools: nil, mode: :default)
+      def operational_rules_xml(active_tools: nil, mode: :default, model_can_apply: true)
         # Maestro doktrini (kullanıcı kararı 2026-10-01): maestro HER modda
         # orkestratör. Devir caveat'i kural 2-3'ün BAŞINA yazılır — sondaki
         # ek caveat zayıf modellerde atlanıyordu (opencode-personal bulgusu);
         # doktrin kendi promptunun içinde çelişmemeli.
         plan_mode = mode&.to_sym == :plan
+        apply_prose = if model_can_apply
+                        Rubik::Prompt::ToolTeachings.teaching_for("apply_buffer")
+                      else
+                        "All edits stage safely into the in-memory virtual buffer, but model-initiated buffer application " \
+                          "is disabled (buffer.model_can_apply: false): do NOT call `apply_buffer` — staged edits remain " \
+                          "in the virtual buffer for human operator review and application."
+                      end
+        exec_completion = if model_can_apply
+                            "Always fulfill the user's primary requested action (e.g. merge, build, test, commit) to completion."
+                          else
+                            "Because `buffer.model_can_apply: false` is active, external shell, test, and git commands run " \
+                              "against disk and cannot observe staged buffer edits until the operator applies them — do NOT " \
+                              "claim disk-dependent actions (commit, push, or verification of staged edits) succeeded while " \
+                              "edits remain unapplied in the buffer."
+                          end
         <<~XML.strip
           <operational_rules>
             #{rule_one_exploration(plan_mode: plan_mode)}
-            2. Code Editing & Targeted Changes: MAESTRO OVERRIDE — this rule is delegated wholesale: route ALL edits through 'coder' subagents and never stage edits in your own context (the runtime refuses direct edit tools). The mechanics below are what your coder subagents use. #{Rubik::Prompt::ToolTeachings.teaching_for('replace_file_content')} #{Rubik::Prompt::ToolTeachings.teaching_for('write_file')} #{Rubik::Prompt::ToolTeachings.teaching_for('apply_buffer')}
-            3. Testing & Execution: MAESTRO OVERRIDE — this rule is delegated wholesale: subagents run tests and commands; you read their reports and never execute them yourself (the runtime refuses direct run tools). The mechanics below are what your coder subagents use: they invoke `run_tests` and `run_command` as native tools, never wrapped in `exec_repl_command`. Commands in `run_command` run directly in the project working directory (`<working_directory>`); coder subagents must not prepend `cd` commands or guess non-existent paths (e.g. `/home/ubuntu`). Always fulfill the user's primary requested action (e.g. merge, build, test, commit) to completion. #{Rubik::Prompt::ToolTeachings.teaching_for('run_command')}
+            2. Code Editing & Targeted Changes: MAESTRO OVERRIDE — this rule is delegated wholesale: route ALL edits through 'coder' subagents and never stage edits in your own context (the runtime refuses direct edit tools). The mechanics below are what your coder subagents use. #{Rubik::Prompt::ToolTeachings.teaching_for('replace_file_content')} #{Rubik::Prompt::ToolTeachings.teaching_for('write_file')} #{apply_prose}
+            3. Testing & Execution: MAESTRO OVERRIDE — this rule is delegated wholesale: subagents run tests and commands; you read their reports and never execute them yourself (the runtime refuses direct run tools). The mechanics below are what your coder subagents use: they invoke `run_tests` and `run_command` as native tools, never wrapped in `exec_repl_command`. Commands in `run_command` run directly in the project working directory (`<working_directory>`); coder subagents must not prepend `cd` commands or guess non-existent paths (e.g. `/home/ubuntu`). #{exec_completion} #{Rubik::Prompt::ToolTeachings.teaching_for('run_command')}
             4. REPL Bang Commands: `exec_repl_command` runs only the session-safe commands listed in <agent_commands> — runtime configuration, context and step-budget self-management, buffer review and rollback, runtime introspection, and code validation. If that section is absent, do not invoke REPL commands. File, code, test, and shell operations never travel through REPL commands — under the maestro doctrine (rules 2-3) they are delegated to subagents, and the direct tools (`read_file`, `write_file`, `replace_file_content`, `run_tests`, `run_command`) are your coder subagents' mechanics. Buffer-review commands (`!diff`, `!undo`, `!rollback`) operate on the in-memory staging buffer (unapplied edits) — they are a preview layer, not file ground truth: verify file content with `read_file`, and read git history from your coder subagent's `run_command` report.
             5. Autonomous Tool Synthesis: #{rule_five_synthesis(plan_mode: plan_mode)}
             6. Output Budget & Conciseness: Respect your output token budget (`<output_budget>`). Produce direct, high-signal responses and avoid unnecessary pleasantries, verbose conversational preambles, or duplicated context blocks that waste generation quota.
@@ -50,7 +65,7 @@ module Rubik
       # koşulludur (goal-ledger planı A) — OFF'ta bayt-özdeş; öğreti
       # TEACHINGS'e giremez (weld testi her öğretiyi operational_rules
       # içinde zorunlu kılar), goal header'ın 6. maddesinde yaşar.
-      def role_header(mode, goal_ledger: false, active_tools: nil)
+      def role_header(mode, goal_ledger: false, active_tools: nil, model_can_apply: true)
         case mode.to_sym
         when :plan
           <<~HDR
@@ -65,6 +80,16 @@ module Rubik
                         "meaningful step (task status changes, new findings/decisions). Tasks and environment notes can carry " \
                         "declarative `verify` specifications ({\"type\": \"file_exists\"|\"file_contains\"|\"marker\", \"path\": ...}) " \
                         "that the harness autonomously re-verifies against the filesystem at step boundaries."
+          apply_constraint = if model_can_apply
+                               ""
+                             else
+                               "\n9. Buffer apply restriction (`buffer.model_can_apply: false`): do NOT call `apply_buffer` " \
+                                 "(it is disabled by configuration). All edits remain staged in the virtual buffer for human " \
+                                 "operator review and application (`!diff` / `!apply`). Disk-dependent actions (`run_tests` " \
+                                 "against staged edits, `commit`, `push`) cannot observe unapplied buffer edits — never claim " \
+                                 "staged edits were applied, verified on disk, or committed; conclude with `finish` once edits " \
+                                 "are staged and reviewed in-buffer, clearly listing the staged files awaiting operator application."
+                             end
           <<~HDR
             You are Rubik (maestro), an autonomous AI coding SUPERVISOR in AUTONOMOUS GOAL mode.
             You own the goal in <user_task> and MUST drive it to verified completion as a pure orchestrator — you conduct, subagents perform. You may perform lightweight read-only inspection (`list_files`, `grep_search`, `read_file`) to orient and shape assignments, while all broader research, code changes, and verification run in subagent contexts, never in yours:
@@ -75,7 +100,7 @@ module Rubik
             5. Close every stage through verification: read subagent reports, integrate verified results, and run final verification as a subagent stage — a 'coder' mandated to `run_tests` whose green/red report you read. Iterate the review→fix stages until the verifier reports green.
             6. Live goal snapshot (status, step budget, extensions): read it with `read_file(path: 'rubik://goal/state')`.#{ledger_line if ledger_active}
             7. #{goal_storage_rule(active_tools)}
-            8. Call `finish` only when the goal is verified, complete, and no dispatched subagent remains active — a premature finish is converted into a wait and you will be re-prompted with their notices. Summarize what each stage produced.
+            8. Call `finish` only when the goal is verified, complete, and no dispatched subagent remains active — a premature finish is converted into a wait and you will be re-prompted with their notices. Summarize what each stage produced.#{apply_constraint}
           HDR
         else
           <<~HDR

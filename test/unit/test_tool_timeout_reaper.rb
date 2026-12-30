@@ -42,24 +42,137 @@ class TestToolTimeoutReaper < Minitest::Test
     end
   end
 
-  def test_knob_unset_keeps_pure_abandonment
+  def test_default_config_bounds_and_reaps_abandoned_worker
     worker = nil
-    error = assert_raises(BUDGET_EXCEEDED) do
-      TOOL_TIMEOUT.call(nil,
-                        config: ConfigDouble.new("tools.call_timeout" => CALL_TIMEOUT),
-                        canonical_name: "stuck_tool") do
+    config = ConfigDouble.new("tools.call_timeout" => CALL_TIMEOUT)
+    default_grace = TOOL_TIMEOUT::DEFAULT_KILL_AFTER
+    assert_kind_of Numeric, default_grace
+    assert_operator default_grace, :>, 0
+    assert_equal default_grace, TOOL_TIMEOUT.kill_after_for(config)
+
+    TOOL_TIMEOUT.stub(:default_kill_after, GRACE) do
+      error = assert_raises(BUDGET_EXCEEDED) do
+        TOOL_TIMEOUT.call(nil, config: config, canonical_name: "stuck_default") do
+          worker = Thread.current
+          loop { sleep 0.01 }
+        end
+      end
+      assert_equal "stuck_default", error.tool_name
+      assert wait_until(1) { !worker.nil? }, "worker body never started"
+      assert_equal(["stuck_default"], TOOL_TIMEOUT.pending_kills.map { |e| e[:tool_name] })
+      assert TOOL_TIMEOUT.reaper_alive?, "default config must spawn the reaper"
+      assert wait_until(2) { TOOL_TIMEOUT.pending_kills.empty? }, "reaper must drain the registry"
+      assert wait_until(2) { !worker.alive? }, "abandoned worker must be reaped under default config"
+      assert wait_until(2) { !TOOL_TIMEOUT.reaper_alive? }, "reaper must exit once the registry empties"
+    end
+  ensure
+    worker&.kill
+    wait_until(1) { worker.nil? || !worker.alive? }
+  end
+
+  def test_repeated_timeouts_under_default_config_bound_live_workers
+    config = ConfigDouble.new("tools.call_timeout" => 0.01)
+    workers = []
+    cap = TOOL_TIMEOUT::MAX_ABANDONED_WORKERS
+
+    TOOL_TIMEOUT.stub(:default_kill_after, 5.0) do
+      (cap + 3).times do |i|
+        w = nil
+        assert_raises(BUDGET_EXCEEDED) do
+          TOOL_TIMEOUT.call(nil, config: config, canonical_name: "burst_#{i}") do
+            w = Thread.current
+            loop { sleep 0.05 }
+          end
+        end
+        assert wait_until(1) { !w.nil? }
+        workers << w
+      end
+
+      assert_operator TOOL_TIMEOUT.pending_kills.size, :<=, cap,
+                      "pending kills must stay bounded at MAX_ABANDONED_WORKERS"
+      assert wait_until(2) { workers.count(&:alive?) <= cap },
+             "live abandoned worker threads must stay bounded at MAX_ABANDONED_WORKERS"
+      assert wait_until(2) { !workers[0].alive? && !workers[1].alive? && !workers[2].alive? },
+             "oldest abandoned workers beyond cap must be killed immediately"
+    end
+  ensure
+    workers&.each(&:kill)
+    wait_until(2) { workers.to_a.none?(&:alive?) }
+  end
+
+  def test_reaped_worker_triggers_ensure_and_kills_child_process_tree
+    child_pid = nil
+    pid_queue = Queue.new
+    config = ConfigDouble.new("tools.call_timeout" => CALL_TIMEOUT, "tools.timeout_kill_after" => 0.15)
+
+    assert_raises(BUDGET_EXCEEDED) do
+      TOOL_TIMEOUT.call(nil, config: config, canonical_name: "spawning_tool") do
+        pid = Process.spawn(RbConfig.ruby, "-e", "sleep 30", pgroup: true)
+        pid_queue << pid
+        begin
+          Process.wait(pid)
+        ensure
+          Rubik::Platform.kill_tree(pid)
+          begin
+            Process.waitpid(pid, Process::WNOHANG)
+          rescue Errno::ECHILD
+            nil
+          end
+        end
+      end
+    end
+
+    child_pid = pid_queue.pop
+    assert wait_until(3) { TOOL_TIMEOUT.pending_kills.empty? && !TOOL_TIMEOUT.reaper_alive? },
+           "reaper must reap the spawning worker"
+    assert wait_until(3) { !process_alive?(child_pid) },
+           "child process #{child_pid} must be terminated via worker ensure (kill_tree) after reaping"
+  ensure
+    if child_pid && process_alive?(child_pid)
+      Rubik::Platform.kill_tree(child_pid)
+      begin
+        Process.waitpid(child_pid, Process::WNOHANG)
+      rescue Errno::ECHILD
+        nil
+      end
+    end
+  end
+
+  def test_late_completion_after_reap_does_not_raise_or_corrupt_state
+    config = ConfigDouble.new("tools.call_timeout" => CALL_TIMEOUT, "tools.timeout_kill_after" => 0.1)
+    ensure_ran = false
+    assert_raises(BUDGET_EXCEEDED) do
+      TOOL_TIMEOUT.call(nil, config: config, canonical_name: "late_after_reap") do
+        loop { sleep 0.01 }
+      ensure
+        ensure_ran = true
+      end
+    end
+
+    assert wait_until(2) { TOOL_TIMEOUT.pending_kills.empty? && !TOOL_TIMEOUT.reaper_alive? }
+    assert wait_until(2) { ensure_ran }, "reaped worker must run its ensure block cleanly"
+    assert_empty TOOL_TIMEOUT.pending_kills
+  end
+
+  def test_context_disposal_kills_abandoned_worker_via_paired_inverse
+    ctx = Rubik::Runtime::Context.new
+    worker = nil
+    config = ConfigDouble.new("tools.call_timeout" => CALL_TIMEOUT, "tools.timeout_kill_after" => 5.0)
+
+    assert_raises(BUDGET_EXCEEDED) do
+      TOOL_TIMEOUT.call(nil, config: config, canonical_name: "ctx_bound_tool", ctx: ctx) do
         worker = Thread.current
         loop { sleep 0.01 }
       end
     end
-    assert_equal "stuck_tool", error.tool_name
-    assert wait_until(1) { !worker.nil? }, "worker body never started"
-    assert worker.alive?, "knob unset must keep the abandonment behavior (worker untouched)"
-    assert_empty TOOL_TIMEOUT.pending_kills, "knob unset must not register kills"
-    refute TOOL_TIMEOUT.reaper_alive?, "knob unset must not spawn a reaper"
+
+    assert wait_until(1) { !worker.nil? }
+    assert worker.alive?, "worker is still within its 5s grace window"
+    ctx.dispose
+    assert wait_until(2) { !worker.alive? }, "disposing ctx must terminate the abandoned worker immediately"
   ensure
     worker&.kill
-    wait_until(1) { worker.nil? || !worker.alive? }
+    ctx&.dispose
   end
 
   def test_knob_set_kills_abandoned_worker_after_grace
@@ -266,5 +379,12 @@ class TestToolTimeoutReaper < Minitest::Test
 
   def log_recorder(sink)
     ->(subsystem, message) { sink << "#{subsystem}: #{message}" }
+  end
+
+  def process_alive?(pid)
+    Process.kill(0, pid)
+    true
+  rescue Errno::ESRCH, Errno::EPERM
+    false
   end
 end

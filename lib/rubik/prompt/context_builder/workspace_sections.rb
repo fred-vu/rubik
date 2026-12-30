@@ -69,7 +69,7 @@ module Rubik
           XML
         end
 
-        def self.build_buffer_xml(buffer_manager = nil, snapshot_store = nil, auto_apply: "manual", subagent_auto_apply: false)
+        def self.build_buffer_xml(buffer_manager = nil, snapshot_store = nil, auto_apply: "manual", subagent_auto_apply: false, model_can_apply: true)
           dirty = buffer_manager&.dirty? || false
           dirty_list = if buffer_manager.nil?
                          []
@@ -104,6 +104,11 @@ module Rubik
           notice = if conflicts.any?
                      "\n    <notice>⚠️ Conflict: #{conflicts.size} file(s) had external disk modifications during apply. " \
                        "Use 'read_file(path: ..., reload: true)' to inspect latest disk content.</notice>"
+                   elsif dirty && !model_can_apply
+                     "\n    <notice>⚠️ Notice: #{dirty_list.size} unapplied buffer changes in memory. " \
+                       "Model buffer application is disabled (buffer.model_can_apply: false) — staged edits remain in the " \
+                       "virtual buffer for operator review/application. External shell, test, and commit steps run against disk " \
+                       "and cannot observe staged edits until applied by the operator.</notice>"
                    elsif dirty
                      "\n    <notice>⚠️ Notice: #{dirty_list.size} unapplied buffer changes in memory. " \
                        "External shell and test tools run against disk. Use 'apply_buffer' to sync.</notice>"
@@ -112,9 +117,10 @@ module Rubik
                    end
 
           subagent_attr = subagent_auto_apply ? ' subagent_auto_apply="true"' : ""
+          apply_flag = model_can_apply ? "true" : "false"
 
           <<~XML.strip
-            <buffer_status dirty="#{dirty}" auto_apply="#{auto_apply}"#{subagent_attr}>
+            <buffer_status dirty="#{dirty}" auto_apply="#{auto_apply}" model_can_apply="#{apply_flag}"#{subagent_attr}>
               <dirty_files count="#{dirty_list.size}">#{dirty_section}</dirty_files>
               <snapshot_count>#{snap_count}</snapshot_count>#{conflict_section}#{notice}
             </buffer_status>

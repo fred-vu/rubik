@@ -185,7 +185,8 @@ module Rubik
           end
 
           raw_output = ToolTimeout.call(tool_instance, config: resolve_deps_config,
-                                                       canonical_name: tool_instance.name) do
+                                                       canonical_name: tool_instance.name,
+                                                       ctx: @deps.runtime_manager&.context) do
             tool_instance.execute(tool_args)
           end
           t1 = Process.clock_gettime(Process::CLOCK_MONOTONIC)

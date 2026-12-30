@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "../errors"
+require_relative "../events"
 require_relative "../log"
 require_relative "../shell_sync"
 require_relative "subagent/notices"
@@ -133,6 +134,15 @@ module Rubik
       # after apply_and_sync; the post-apply dirty? check distinguishes "a
       # skip just happened" from "buffer was already clean" (apply! rewrites
       # last_conflicts on every run).
+      def report_applied(event_bus, id:, role:, state:, trigger:, applied_files:)
+        files = Array(applied_files)
+        return if files.empty? || !event_bus.respond_to?(:emit)
+
+        payload = { id: id, role: role, state: state, trigger: trigger, applied_files: files }
+        Subagent::Notices.emit(event_bus, Rubik::Events::SUBAGENT_AUTO_APPLIED, payload,
+                               fallback: "[AutoApply] subagent '#{id}' auto-applied (#{trigger}) notice emit failed")
+      end
+
       def report_conflicts(event_bus, buffer_manager, id:, role:, state:, trigger:)
         return unless buffer_manager&.dirty?
 

@@ -348,6 +348,95 @@ class TestAutoApplyPolicy < Minitest::Test
                     "the subagent itself must learn its next step may run on stale disk"
   end
 
+  def test_step_runner_auto_apply_emits_subagent_auto_applied_event_on_non_empty_apply
+    events = []
+    bus = Rubik::EventBus.new
+    bus.subscribe(Rubik::Events::SUBAGENT_AUTO_APPLIED) { |p| events << p }
+
+    inst = Rubik::Orchestrator::Subagent::Instance.new(
+      id: "subagent-10", parent_id: "agent-0", role: "Coder", type_name: "coder",
+      prompt: "p", context: Rubik::Runtime::Context.new, tool_registry: nil,
+      buffer_manager: dirty_buffer(["lib/a.rb", "lib/b.rb"]),
+      config: { "subagents.auto_apply_buffer" => true },
+      event_bus: bus, root_dir: @temp_root
+    )
+
+    inst.send(:auto_apply_buffer!, :pre_execution, tool: "run_tests")
+    inst.send(:auto_apply_buffer!, :finish)
+
+    assert_equal 2, events.size
+    assert_equal(
+      { id: "subagent-10", role: "Coder", state: inst.state, trigger: :pre_execution, applied_files: ["lib/a.rb", "lib/b.rb"] },
+      events[0]
+    )
+    assert_equal(
+      { id: "subagent-10", role: "Coder", state: inst.state, trigger: :finish, applied_files: ["lib/a.rb", "lib/b.rb"] },
+      events[1]
+    )
+  end
+
+  def test_step_runner_auto_apply_emits_nothing_when_disabled_or_zero_files
+    events = []
+    bus = Rubik::EventBus.new
+    bus.subscribe(Rubik::Events::SUBAGENT_AUTO_APPLIED) { |p| events << p }
+
+    disabled_inst = Rubik::Orchestrator::Subagent::Instance.new(
+      id: "subagent-11", parent_id: "agent-0", role: "Coder", type_name: "coder",
+      prompt: "p", context: Rubik::Runtime::Context.new, tool_registry: nil,
+      buffer_manager: dirty_buffer(["lib/a.rb"]),
+      config: { "buffer.auto_apply" => "manual", "subagents.auto_apply_buffer" => false },
+      event_bus: bus, root_dir: @temp_root
+    )
+    disabled_inst.send(:auto_apply_buffer!, :pre_execution, tool: "run_tests")
+
+    empty_inst = Rubik::Orchestrator::Subagent::Instance.new(
+      id: "subagent-12", parent_id: "agent-0", role: "Coder", type_name: "coder",
+      prompt: "p", context: Rubik::Runtime::Context.new, tool_registry: nil,
+      buffer_manager: dirty_buffer([]),
+      config: { "subagents.auto_apply_buffer" => true },
+      event_bus: bus, root_dir: @temp_root
+    )
+    empty_inst.send(:auto_apply_buffer!, :pre_execution, tool: "run_tests")
+
+    assert_empty events, "no subagent_auto_applied event may emit when disabled or zero files applied"
+  end
+
+  def test_subagent_auto_applied_event_is_non_waking_and_outside_notices_events
+    evt = Rubik::Events::SUBAGENT_AUTO_APPLIED
+    assert_equal :subagent_auto_applied, evt
+    refute_includes Rubik::Orchestrator::Subagent::Notices::EVENTS.keys, evt
+    refute_includes Rubik::REPL::NoticeRouter::WAKE_KINDS, evt
+    refute_includes Rubik::REPL::NoticeRouter::WAKE_KINDS, :auto_applied
+    assert_nil Rubik::Orchestrator::Subagent::Notices.normalize(evt, { id: "s1", role: "Coder", state: :running })
+  end
+
+  def test_step_runner_auto_apply_preserves_conflict_reporting_alongside_applied_event
+    applied_events = []
+    failed_events = []
+    bus = Rubik::EventBus.new
+    bus.subscribe(Rubik::Events::SUBAGENT_AUTO_APPLIED) { |p| applied_events << p }
+    bus.subscribe(Rubik::Orchestrator::Subagent::Notices::AUTO_APPLY_FAILED_EVENT) { |p| failed_events << p }
+
+    bm = Object.new
+    bm.define_singleton_method(:dirty?) { |**_kw| true }
+    bm.define_singleton_method(:apply!) { |**_kw| ["lib/clean.rb"] }
+    bm.define_singleton_method(:last_conflicts) { ["lib/conflict.rb"] }
+
+    inst = Rubik::Orchestrator::Subagent::Instance.new(
+      id: "subagent-13", parent_id: "agent-0", role: "Coder", type_name: "coder",
+      prompt: "p", context: Rubik::Runtime::Context.new, tool_registry: nil,
+      buffer_manager: bm, config: { "subagents.auto_apply_buffer" => true },
+      event_bus: bus, root_dir: @temp_root
+    )
+
+    inst.send(:auto_apply_buffer!, :pre_execution, tool: "run_tests")
+
+    assert_equal 1, applied_events.size
+    assert_equal ["lib/clean.rb"], applied_events.first[:applied_files]
+    assert_equal 1, failed_events.size
+    assert_includes failed_events.first[:reason], "conflict skipped: lib/conflict.rb"
+  end
+
   def test_supervisor_completion_failure_reports_via_event_bus
     events = []
     bus = Rubik::EventBus.new

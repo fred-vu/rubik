@@ -11,6 +11,7 @@ module Rubik
     SUBAGENT_STARTED = :subagent_started
     SUBAGENT_STATE_CHANGED = :subagent_state_changed
     SUBAGENT_COMPLETED = :subagent_completed
+    SUBAGENT_AUTO_APPLIED = :subagent_auto_applied
     SUBAGENT_ERROR_PAUSED = :subagent_error_paused
     SUBAGENT_MESSAGE_TO_PARENT = :subagent_message_to_parent
     TURN_FINISHED = :turn_finished

@@ -199,27 +199,19 @@ module Rubik
           Rubik::Text::Truncator.clip(json, 120, counted: false)
         end
 
-        # The subagent's own spelling of the shared auto-apply policy (AutoApply
-        # owns the decision): decide, apply+sync through the coeffect shell,
-        # and REPORT failures instead of swallowing them — a failed pre-test
-        # apply used to mean tests silently ran on stale disk. The decision
-        # sits OUTSIDE the rescue: a policy bug must fail the subagent as a
-        # code error, not masquerade as a runtime apply failure. Runs on the
-        # worker thread between monitor sections — never call it while
-        # holding @monitor (same discipline as emergency_compact_and_notify!).
+        # Shared auto-apply policy (AutoApply owns the decision): decide outside
+        # rescue, apply+sync via coeffect shell, notify applied files, and report
+        # conflicts/failures. Runs between monitor sections (never under @monitor).
         def auto_apply_buffer!(trigger, tool: nil)
           return unless AutoApply.apply?(@config, trigger: trigger, subagent: true, tool: tool)
 
           begin
-            AutoApply.apply_and_sync(@buffer_manager, coeffect_shell, scope: @buffer_scope)
-            AutoApply.report_conflicts(@event_bus, @buffer_manager,
-                                       id: @id, role: @role, state: @state, trigger: trigger)
+            applied_files = AutoApply.apply_and_sync(@buffer_manager, coeffect_shell, scope: @buffer_scope)
+            AutoApply.report_applied(@event_bus, id: @id, role: @role, state: @state, trigger: trigger, applied_files: applied_files)
+            AutoApply.report_conflicts(@event_bus, @buffer_manager, id: @id, role: @role, state: @state, trigger: trigger)
           rescue StandardError => e
             AutoApply.report_failure(@event_bus, id: @id, role: @role, state: @state,
                                                  trigger: trigger, reason: "#{e.class}: #{e.message}")
-            # The subagent itself is the actor about to trust the disk (its
-            # next step is usually run_tests) — a parent notice alone keeps
-            # the one participant who could react in the dark.
             @history << { role: "user",
                           content: "[AutoApply] buffer auto-apply (#{trigger}) failed: #{e.message}" }
           end

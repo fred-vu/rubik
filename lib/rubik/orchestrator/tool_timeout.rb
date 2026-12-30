@@ -36,6 +36,7 @@ module Rubik
 
       ENV_KEY = "RUBIK_TOOLS_CALL_TIMEOUT"
       KILL_AFTER_CONFIG_KEY = "tools.timeout_kill_after"
+      DEFAULT_KILL_AFTER = 5.0
       OFF = :off
       MAX_ABANDONED_WORKERS = 32
 
@@ -70,73 +71,61 @@ module Rubik
       # for its name). Otherwise the yield runs on a named worker thread; an
       # expired join abandons the worker and raises BudgetExceeded in the
       # caller.
-      def call(tool, config:, canonical_name: nil)
+      def call(tool, config:, canonical_name: nil, ctx: nil)
         budget = budget_for(config, canonical_name)
         return yield if budget.nil?
 
         name = canonical_name || tool.name
         result = nil
         error = nil
-        # Distinguishes "worker never completed" (killed before the body /
-        # hard VM abort — no honest answer exists) from a legitimate nil
-        # return. A kill landing mid-body still runs the ensure, which reads
-        # as a nil result — the inline-parity residual this seam accepts.
         done = false
-        # Set by the caller when the join budget expires; read from the
-        # worker's ensure to log the late completion (see below). A worker
-        # finishing inside the join-expiry→flag window is not logged — the
-        # residual is bounded by the join granularity and costs nothing but
-        # one missing warn line.
         abandoned = false
+        worker_scope = ctx.respond_to?(:on_dispose) ? ctx.extend : nil
         t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         worker = Thread.new do
           result = yield
-        # Re-raised verbatim in the caller below, preserving today's
-        # raise-path semantics for ANY exception class, not just
-        # StandardError. The re-raise carries the worker-side backtrace;
-        # dispatch-site frames are not prepended (the tool's own failure
-        # site is what production debugging cares about).
         rescue Exception => e # rubocop:disable Lint/RescueException
           error = e
         ensure
+          unregister_worker(Thread.current)
           if abandoned
-            late = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
-            Rubik::Log.warn(:tools,
-                            "tool '#{name}' call was abandoned at the #{budget}s budget but finished late " \
-                            "after #{late.round(1)}s; its outcome (#{error ? "raise #{error.class}" : 'a result'}) was discarded")
+            begin
+              late = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
+              Rubik::Log.warn(:tools,
+                              "tool '#{name}' call was abandoned at the #{budget}s budget but finished late " \
+                              "after #{late.round(1)}s; its outcome (#{error ? "raise #{error.class}" : 'a result'}) was discarded")
+            rescue StandardError
+              nil
+            end
+          end
+          begin
+            worker_scope&.dispose
+          rescue StandardError
+            nil
           end
           done = true
         end
         worker.name = "rubik-tool-#{name}"
+        worker_scope&.on_dispose { worker.kill if worker.alive? }
 
         begin
           unless worker.join(budget)
             abandoned = true
             elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
-            # Opt-in grace-then-kill (issue #449): with `tools.timeout_kill_after`
-            # set, the abandoned worker is handed to the reaper, which force-kills
-            # it once the grace elapses. Knob unset ⇒ pure abandonment (the
-            # late-completion warn below remains the only trail).
-            grace = kill_after_for(config)
-            if grace
-              register_for_kill(worker, tool_name: name, budget: budget, grace: grace)
-            else
-              track_abandoned_worker(worker, tool_name: name)
-            end
+            register_for_kill(worker, tool_name: name, budget: budget, grace: kill_after_for(config))
             raise BudgetExceeded.new(tool_name: name, budget_seconds: budget, elapsed_seconds: elapsed)
           end
         ensure
-          # An Interrupt (Ctrl-C) during join skips the timeout branch above,
-          # leaving the worker running with no reaper registration (issue #678).
-          # The caller is unwinding, so a worker with no grace policy must be
-          # killed here instead of leaked into a dying process.
           if worker.alive? && !abandoned
-            grace = kill_after_for(config)
+            grace = explicit_kill_after_for(config)
             if grace
               register_for_kill(worker, tool_name: name, budget: budget, grace: grace)
             else
               worker.kill
+              worker_scope&.dispose
             end
+          elsif !abandoned
+            worker_scope&.dispose
           end
         end
         raise error if error
@@ -216,22 +205,27 @@ module Rubik
         nil
       end
 
-      # Grace-then-kill reaper knob at the config boundary (issue #449): the
-      # seconds an abandoned worker may keep running past its budget before
-      # the reaper force-kills it. The value IS the grace period — directly
-      # operator-set (e.g. `tools.timeout_kill_after: 30`), not derived from
-      # the budget. nil/absent = off, byte-identical to the pure-abandonment
-      # behavior. Mirrors resolve_config_budget: an invalid or non-positive
-      # value warns and lands on off — the knob must never fail a turn.
-      def kill_after_for(config)
+      # Finite default grace when `tools.timeout_kill_after` is unset (issue #1353).
+      def default_kill_after
+        DEFAULT_KILL_AFTER
+      end
+
+      # Explicit operator-configured grace, or nil when unset/invalid.
+      def explicit_kill_after_for(config)
         raw = config&.fetch(KILL_AFTER_CONFIG_KEY, nil)
         return nil if raw.nil?
 
         value = parse_seconds(raw)
         return value if value&.positive?
 
-        Rubik::Log.warn(:tools, "ignoring invalid #{KILL_AFTER_CONFIG_KEY} #{raw.inspect} (expected a positive number); treating as off")
+        Rubik::Log.warn(:tools, "ignoring invalid #{KILL_AFTER_CONFIG_KEY} #{raw.inspect} (expected a positive number); using default (#{default_kill_after}s)")
         nil
+      end
+
+      # Effective grace-then-kill period: explicit override wins; default config
+      # falls back to a finite grace so abandoned workers cannot leak indefinitely.
+      def kill_after_for(config)
+        explicit_kill_after_for(config) || default_kill_after
       end
 
       # Tracks abandoned workers even when `tools.timeout_kill_after` is unset
@@ -258,14 +252,35 @@ module Rubik
         end
       end
 
-      # Hands an abandoned worker to the grace-then-kill reaper and ensures
-      # exactly one reaper thread is parked on the registry.
+      # Hands an abandoned worker to the grace-then-kill reaper, bounds the
+      # concurrent registry at MAX_ABANDONED_WORKERS (evicting and killing the
+      # oldest on overflow), and ensures one reaper thread services the registry.
       def register_for_kill(thread, tool_name:, budget:, grace:)
+        evicted = []
         REGISTRY_MONITOR.synchronize do
+          @registry.delete_if { |t, _| !t.alive? }
           @registry[thread] = { thread: thread, deadline: Process.clock_gettime(Process::CLOCK_MONOTONIC) + grace,
                                 tool_name: tool_name, budget: budget, grace: grace }
+          evicted << @registry.shift.last while @registry.size > MAX_ABANDONED_WORKERS
           @registry_cond.signal
           @reaper = spawn_reaper if @reaper.nil? || !@reaper.alive?
+        end
+        evicted.each do |entry|
+          next unless entry[:thread].alive?
+
+          begin
+            entry[:thread].kill
+          rescue StandardError
+            nil
+          end
+          Rubik::Log.warn(:tools, "evicted oldest abandoned worker (#{entry[:tool_name]}) " \
+                                  "after exceeding MAX_ABANDONED_WORKERS (#{MAX_ABANDONED_WORKERS})")
+        end
+      end
+
+      def unregister_worker(thread)
+        REGISTRY_MONITOR.synchronize do
+          @registry_cond.signal if @registry.delete(thread)
         end
       end
 

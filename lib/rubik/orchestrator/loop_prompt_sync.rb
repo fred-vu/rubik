@@ -138,7 +138,8 @@ module Rubik
                       0
                     end
         ast_fp = ast_status_fingerprint(env_snapshot: env_snapshot)
-        [tools, skills, subagents, dirty, lsp_diags, ast_fp].hash
+        model_can_apply = Rubik::Config.get(@config, "buffer.model_can_apply", true) != false
+        [tools, skills, subagents, dirty, lsp_diags, ast_fp, model_can_apply].hash
       end
 
       def ast_status_fingerprint(env_snapshot: nil)

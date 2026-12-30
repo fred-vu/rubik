@@ -80,7 +80,7 @@ class TestStructuredContextBuilder < Minitest::Test
       root_dir: @temp_dir
     )
     xml_off = Rubik::Prompt::ContextBuilder.build_system_context(services: svc_off)
-    assert_includes xml_off, '<buffer_status dirty="false" auto_apply="manual">'
+    assert_includes xml_off, '<buffer_status dirty="false" auto_apply="manual" model_can_apply="true">'
     refute_includes xml_off, "subagent_auto_apply="
 
     svc_on = Rubik::Prompt::Services.new(
@@ -90,7 +90,7 @@ class TestStructuredContextBuilder < Minitest::Test
       root_dir: @temp_dir
     )
     xml_on = Rubik::Prompt::ContextBuilder.build_system_context(services: svc_on)
-    assert_includes xml_on, '<buffer_status dirty="false" auto_apply="manual" subagent_auto_apply="true">'
+    assert_includes xml_on, '<buffer_status dirty="false" auto_apply="manual" model_can_apply="true" subagent_auto_apply="true">'
 
     svc_nested = Rubik::Prompt::Services.new(
       config: { "buffer" => { "auto_apply" => "manual" }, "subagents" => { "auto_apply_buffer" => true } },
@@ -99,7 +99,7 @@ class TestStructuredContextBuilder < Minitest::Test
       root_dir: @temp_dir
     )
     xml_nested = Rubik::Prompt::ContextBuilder.build_system_context(services: svc_nested)
-    assert_includes xml_nested, '<buffer_status dirty="false" auto_apply="manual" subagent_auto_apply="true">'
+    assert_includes xml_nested, '<buffer_status dirty="false" auto_apply="manual" model_can_apply="true" subagent_auto_apply="true">'
   end
 
   def test_operational_rules_xml

@@ -31,8 +31,10 @@ module Rubik
         WorkspaceSections.build_workspace_xml(context_index, root_dir)
       end
 
-      def self.build_buffer_xml(buffer_manager = nil, snapshot_store = nil, auto_apply: "manual", subagent_auto_apply: false)
-        WorkspaceSections.build_buffer_xml(buffer_manager, snapshot_store, auto_apply: auto_apply, subagent_auto_apply: subagent_auto_apply)
+      def self.build_buffer_xml(buffer_manager = nil, snapshot_store = nil, auto_apply: "manual", subagent_auto_apply: false, model_can_apply: true)
+        WorkspaceSections.build_buffer_xml(buffer_manager, snapshot_store, auto_apply: auto_apply,
+                                                                           subagent_auto_apply: subagent_auto_apply,
+                                                                           model_can_apply: model_can_apply)
       end
 
       def self.build_commands_xml(shell_or_commands = nil)
@@ -72,7 +74,8 @@ module Rubik
         plan_mode = mode&.to_sym == :plan
         sections = []
 
-        rules_xml = Doctrine.operational_rules_xml(active_tools: active_tools, mode: mode)
+        model_can_apply = model_can_apply?(svc)
+        rules_xml = Doctrine.operational_rules_xml(active_tools: active_tools, mode: mode, model_can_apply: model_can_apply)
         sections << rules_xml unless rules_xml.empty?
 
         # Machine-readable shell facts (Plan 55 D-6), generated from the same
@@ -87,7 +90,9 @@ module Rubik
 
         auto_apply_mode = svc.config&.fetch("buffer.auto_apply", "manual") || "manual"
         subagent_auto_apply = Rubik::Config.get(svc.config, "subagents.auto_apply_buffer", false) == true
-        buffer_xml = build_buffer_xml(svc.buffer_manager, svc.snapshot_store, auto_apply: auto_apply_mode, subagent_auto_apply: subagent_auto_apply)
+        buffer_xml = build_buffer_xml(svc.buffer_manager, svc.snapshot_store, auto_apply: auto_apply_mode,
+                                                                              subagent_auto_apply: subagent_auto_apply,
+                                                                              model_can_apply: model_can_apply)
         sections << buffer_xml unless buffer_xml.empty?
 
         lsp_xml = build_lsp_xml(svc.lsp_manager, allowed_roots: DiagnosticsSections.prompt_allowed_roots(svc.buffer_manager))
@@ -136,7 +141,9 @@ module Rubik
 
         xml_context = build_system_context(services: services, active_tools: active_tools, mode: mode)
 
-        role_header = Doctrine.role_header(mode, goal_ledger: ledger_enabled?(services), active_tools: active_tools)
+        role_header = Doctrine.role_header(mode, goal_ledger: ledger_enabled?(services),
+                                                 active_tools: active_tools,
+                                                 model_can_apply: model_can_apply?(services))
 
         tool_section = if tool_schemas.nil? || tool_schemas.empty?
                          ""
@@ -176,6 +183,12 @@ module Rubik
       def self.ledger_enabled?(services)
         config = services.respond_to?(:config) ? services.config : nil
         config&.fetch("goal.ledger.enabled", nil) == true
+      end
+
+      def self.model_can_apply?(services)
+        cfg = (services.respond_to?(:config) ? services.config : nil) ||
+              (services.respond_to?(:buffer_manager) && services.buffer_manager.respond_to?(:config) ? services.buffer_manager.config : nil)
+        Rubik::Config.get(cfg, "buffer.model_can_apply", true) != false
       end
 
       def self.detect_git_branch(root_dir)

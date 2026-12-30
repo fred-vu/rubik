@@ -20,7 +20,8 @@ module Rubik
 
           cfg = @config.respond_to?(:fetch) ? @config : nil
           raw = Rubik::Orchestrator::ToolTimeout.call(tool, config: cfg,
-                                                            canonical_name: tool.respond_to?(:name) ? tool.name : name) do
+                                                            canonical_name: tool.respond_to?(:name) ? tool.name : name,
+                                                            ctx: @context) do
             tool.execute(args)
           end
           normalize_tool_result(raw, name)
