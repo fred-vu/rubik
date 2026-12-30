@@ -27,6 +27,12 @@ library; those indirect lookups are called out where relevant below.
 | `RUBIK_VAKANUIS_FORCE` | Test-only escape hatch: lift the RUBIK_TEST armor so the Vakanüvis chronicler binds in test shells (only `"1"`) | `storage/vakanuvis/service.rb:24` (`enabled?`); set by `test/unit/test_vakanuvis_harness.rb` setup | Under `RUBIK_TEST` the chronicler stays unbound (no background distiller spawns in scripted-shell tests) |
 | `RUBIK_FIBER_SCHEDULER` | Kill-switch for the fiber-scheduler event loop (`Rubik::Concurrency`): value `"off"` (case-insensitive) disables the scheduler so blocking I/O runs on plain threads | `concurrency.rb:114` (`@disabled`) | Fiber scheduler stays enabled (default) |
 | `RUBIK_PRUNER_FORCE` | Test-only escape hatch: with `RUBIK_TEST=1`, value `"1"` allows the background context pruner to bind for its own tests | `repl/pruner/service.rb:26`, `test/unit/test_pruner_service.rb` | Under `RUBIK_TEST=1`, the pruner stays disabled |
+| `RUBIK_SUBAGENTS_PRUNER_ENABLED` | Universal env map for `subagents.pruner.enabled` (boolean: `true`/`false`, `on`/`off`, `yes`/`no`, `1`/`0`); `false` disables the background context pruner (beats file config) | `config/env_loader.rb` (`RUBIK_<SECTION>_<KEY>`), `repl/pruner/service.rb` (`enabled?`) | `true` (except under `RUBIK_TEST=1` without `RUBIK_PRUNER_FORCE=1`) |
+| `RUBIK_SUBAGENTS_PRUNER_TRIGGER_RATIO` | Universal env map for `subagents.pruner.trigger_ratio` (float, `0 < trigger_ratio <= 1`); ratio of input ceiling at which auto-pruning triggers | `config/env_loader.rb`, `repl/pruner/gate.rb` | `0.6` |
+| `RUBIK_SUBAGENTS_PRUNER_TARGET_RATIO` | Universal env map for `subagents.pruner.target_ratio` (float, `0 < target_ratio < trigger_ratio <= 1`); target ratio a prune plan must fit within | `config/env_loader.rb`, `repl/pruner/gate.rb` | `0.35` |
+| `RUBIK_SUBAGENTS_PRUNER_MAX_STEPS` | Universal env map for `subagents.pruner.max_steps` (integer, `1..1000`); step budget for spawned pruner subagents | `config/env_loader.rb`, `repl/pruner/gate.rb` | `16` |
+| `RUBIK_SUBAGENTS_PRUNER_MIN_TURNS_BETWEEN` | Universal env map for `subagents.pruner.min_turns_between` (integer, `0..1000`); minimum root turns between automatic prune attempts | `config/env_loader.rb`, `repl/pruner/gate.rb` | `5` |
+| `RUBIK_SUBAGENTS_PRUNER_MODEL` | Universal env map for `subagents.pruner.model` (nullable string); model override for spawned pruner subagents (empty/whitespace inherits root model) | `config/env_loader.rb`, `repl/pruner/gate.rb` | `nil` (inherits root model) |
 | `RUBIK_LOG_LEVEL` | Log verbosity gate for `Rubik::Log` (`debug`/`info`/`warn`/`error`); does not alias `ui.verbosity` | `log.rb:21` | Defaults to `"warn"` |
 | `RUBIK_NATIVE` | Override for native tool acceleration (`auto`/`on`/`off`); beats the `tools.native` config value | `tools/native_search.rb:77`, `context/git_lister.rb:39` | Falls back to `tools.native` config, then `"auto"` |
 | `RUBIK_TOOLS_CALL_TIMEOUT` | Dispatcher-level tool call budget in seconds, applied at the tool-dispatch seam on both orchestrator planes (`orchestrator/tool_timeout.rb`); positive number = budget, `0`/`off`/`false` = explicit disable, anything else warns and falls back to config | `orchestrator/tool_timeout.rb:185` (beats `tools.call_timeout`; a non-positive value `0`/`off`/`false`/`no` also wins over per-tool `tools.call_timeout_overrides`) | `tools.call_timeout` config, then off (inline execution) |
@@ -137,6 +143,15 @@ No `lib/` code reads it. `test/test_helper.rb:28,34` captures the real cache dir
 - Any set value (truthy, even empty string): `RUBIK_DEBUG`, and the `unless ENV["RUBIK_TEST"]` warning-suppression sites (`runtime/overlay_storage.rb:227,237`, `tools/builtins/synthesis.rb:120`).
 - Directory path: `BASH_CLASSIFY_CONFIG_DIR` / `RUBIK_COMMAND_CONFIG_DIR` (used only if `<value>/commands` exists).
 - Universal config overrides: `RUBIK_<SECTION>_<KEY>` (`config/env_loader.rb`) maps environment variables onto `DEFAULT_CONFIG` keys and coerces values via `Config::Schema`.
+
+### `RUBIK_SUBAGENTS_PRUNER_*`
+
+All six `subagents.pruner.*` keys flow through the universal `RUBIK_<SECTION>_<KEY>` loader (`config/env_loader.rb`) with precedence `ENV > project config > global config > defaults`:
+
+- Invalid types or out-of-range values (e.g. `"abc"`, `0` for `trigger_ratio`/`target_ratio`/`max_steps`, `1.5` for ratios, `-1` for `min_turns_between`) are **not** silently swallowed: `EnvGuard#validate_env_layer!` records `[CONFIG] Ignoring invalid environment value ...` in `config.warnings` and drops the offending env key so lower-precedence config/defaults remain intact.
+- Cross-field ratio violations (`0 < target_ratio < trigger_ratio <= 1`, e.g. `RUBIK_SUBAGENTS_PRUNER_TARGET_RATIO=0.8` with `RUBIK_SUBAGENTS_PRUNER_TRIGGER_RATIO=0.6`) are caught by `LayerLoader#sanitize_cross_field!`, which records a `[CONFIG]` warning, resets both ratios to defaults (`0.6` / `0.35`), and strips the invalid pair from the config layers.
+- An empty or whitespace-only `RUBIK_SUBAGENTS_PRUNER_MODEL` is normalized to `nil` in `REPL::Pruner::Gate`, inheriting the root model (`"inherit"`).
+- `RUBIK_PRUNER_FORCE=1` remains a separate **test-only** escape hatch for lifting the `RUBIK_TEST=1` armor in `repl/pruner/service.rb`.
 
 ---
 

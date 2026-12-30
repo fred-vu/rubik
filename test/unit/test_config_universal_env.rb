@@ -112,6 +112,111 @@ class TestConfigUniversalEnv < Minitest::Test
     restore_env(snapshot)
   end
 
+  def test_pruner_env_overrides_precedence_over_project_global_and_defaults
+    keys = [
+      "RUBIK_SUBAGENTS_PRUNER_TRIGGER_RATIO",
+      "RUBIK_SUBAGENTS_PRUNER_TARGET_RATIO",
+      "RUBIK_SUBAGENTS_PRUNER_MAX_STEPS",
+      "RUBIK_SUBAGENTS_PRUNER_MIN_TURNS_BETWEEN",
+      "RUBIK_SUBAGENTS_PRUNER_MODEL",
+      "RUBIK_SUBAGENTS_PRUNER_ENABLED"
+    ]
+    snapshot = snapshot_env(*keys)
+
+    global_path = File.join(@temp_home, ".rubik", "config.yml")
+    FileUtils.mkdir_p(File.dirname(global_path))
+    File.binwrite(global_path, <<~YAML)
+      subagents:
+        pruner:
+          enabled: false
+          trigger_ratio: 0.9
+          target_ratio: 0.5
+          max_steps: 40
+          min_turns_between: 10
+          model: global-model
+    YAML
+
+    project_path = File.join(@temp_root, ".rubik", "config.yml")
+    FileUtils.mkdir_p(File.dirname(project_path))
+    File.binwrite(project_path, <<~YAML)
+      subagents:
+        pruner:
+          enabled: true
+          trigger_ratio: 0.8
+          target_ratio: 0.45
+          max_steps: 30
+          min_turns_between: 7
+          model: project-model
+    YAML
+
+    ENV["RUBIK_SUBAGENTS_PRUNER_TRIGGER_RATIO"] = "0.7"
+    ENV["RUBIK_SUBAGENTS_PRUNER_TARGET_RATIO"] = "0.3"
+    ENV["RUBIK_SUBAGENTS_PRUNER_MAX_STEPS"] = "12"
+    ENV["RUBIK_SUBAGENTS_PRUNER_MIN_TURNS_BETWEEN"] = "2"
+    ENV["RUBIK_SUBAGENTS_PRUNER_MODEL"] = "env-model"
+    ENV["RUBIK_SUBAGENTS_PRUNER_ENABLED"] = "true"
+
+    config = Rubik::Config.new(root_dir: @temp_root, home_dir: @temp_home)
+    assert_equal true, config.fetch("subagents.pruner.enabled")
+    assert_in_delta 0.7, config.fetch("subagents.pruner.trigger_ratio")
+    assert_in_delta 0.3, config.fetch("subagents.pruner.target_ratio")
+    assert_equal 12, config.fetch("subagents.pruner.max_steps")
+    assert_equal 2, config.fetch("subagents.pruner.min_turns_between")
+    assert_equal "env-model", config.fetch("subagents.pruner.model")
+  ensure
+    restore_env(snapshot)
+  end
+
+  def test_pruner_invalid_env_values_warn_and_fall_back_to_defaults
+    keys = [
+      "RUBIK_SUBAGENTS_PRUNER_TRIGGER_RATIO",
+      "RUBIK_SUBAGENTS_PRUNER_TARGET_RATIO",
+      "RUBIK_SUBAGENTS_PRUNER_MAX_STEPS",
+      "RUBIK_SUBAGENTS_PRUNER_MIN_TURNS_BETWEEN",
+      "RUBIK_SUBAGENTS_PRUNER_ENABLED"
+    ]
+    snapshot = snapshot_env(*keys)
+
+    cases = [
+      { "RUBIK_SUBAGENTS_PRUNER_TRIGGER_RATIO" => "abc" },
+      { "RUBIK_SUBAGENTS_PRUNER_TRIGGER_RATIO" => "0" },
+      { "RUBIK_SUBAGENTS_PRUNER_TRIGGER_RATIO" => "1.5" },
+      { "RUBIK_SUBAGENTS_PRUNER_TARGET_RATIO" => "abc" },
+      { "RUBIK_SUBAGENTS_PRUNER_TARGET_RATIO" => "0" },
+      { "RUBIK_SUBAGENTS_PRUNER_TARGET_RATIO" => "1.5" },
+      { "RUBIK_SUBAGENTS_PRUNER_MAX_STEPS" => "abc" },
+      { "RUBIK_SUBAGENTS_PRUNER_MAX_STEPS" => "0" },
+      { "RUBIK_SUBAGENTS_PRUNER_MIN_TURNS_BETWEEN" => "abc" },
+      { "RUBIK_SUBAGENTS_PRUNER_MIN_TURNS_BETWEEN" => "-1" },
+      { "RUBIK_SUBAGENTS_PRUNER_ENABLED" => "maybe" }
+    ]
+
+    cases.each do |env_pair|
+      keys.each { |k| ENV.delete(k) }
+      env_pair.each { |k, v| ENV[k] = v }
+
+      config = Rubik::Config.new(root_dir: @temp_root, home_dir: @temp_home)
+      assert_equal true, config.fetch("subagents.pruner.enabled"), "failed for #{env_pair.inspect}"
+      assert_in_delta 0.6, config.fetch("subagents.pruner.trigger_ratio"), 0.0001, "failed for #{env_pair.inspect}"
+      assert_in_delta 0.35, config.fetch("subagents.pruner.target_ratio"), 0.0001, "failed for #{env_pair.inspect}"
+      assert_equal 16, config.fetch("subagents.pruner.max_steps"), "failed for #{env_pair.inspect}"
+      assert_equal 5, config.fetch("subagents.pruner.min_turns_between"), "failed for #{env_pair.inspect}"
+      assert(config.warnings.any? { |w| w.include?("Ignoring invalid environment value") },
+             "expected invalid environment warning for #{env_pair.inspect}, got: #{config.warnings.inspect}")
+    end
+
+    # Cross-field violation: TARGET_RATIO > TRIGGER_RATIO
+    keys.each { |k| ENV.delete(k) }
+    ENV["RUBIK_SUBAGENTS_PRUNER_TRIGGER_RATIO"] = "0.6"
+    ENV["RUBIK_SUBAGENTS_PRUNER_TARGET_RATIO"] = "0.8"
+    config = Rubik::Config.new(root_dir: @temp_root, home_dir: @temp_home)
+    assert_in_delta 0.6, config.fetch("subagents.pruner.trigger_ratio")
+    assert_in_delta 0.35, config.fetch("subagents.pruner.target_ratio")
+    assert(config.warnings.any? { |w| w.include?("0 < target_ratio < trigger_ratio <= 1") })
+  ensure
+    restore_env(snapshot)
+  end
+
   def test_universal_env_loader_resolves_dotted_keys
     simulated_env = {
       "RUBIK_LLM_STREAM" => "false",

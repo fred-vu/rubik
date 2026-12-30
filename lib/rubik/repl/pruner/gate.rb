@@ -25,7 +25,7 @@ module Rubik
           @trigger_ratio = fetch_cfg("subagents.pruner.trigger_ratio", 0.6).to_f
           @target_ratio = fetch_cfg("subagents.pruner.target_ratio", 0.35).to_f
           @max_steps = fetch_cfg("subagents.pruner.max_steps", 16).to_i
-          @model = fetch_cfg("subagents.pruner.model", nil)
+          @model = fetch_cfg("subagents.pruner.model", nil).then { |m| m.is_a?(String) && m.strip.empty? ? nil : m }
           @min_turns_between = fetch_cfg("subagents.pruner.min_turns_between", 5).to_i
           # Koruma bantları context.* SSOT'sundan — anlık görüntü VE canlı
           # uygulama AYNI bantla çalışır (farklı bant = "her op bayat" yanılsaması).
