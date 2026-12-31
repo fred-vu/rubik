@@ -1,10 +1,31 @@
 # frozen_string_literal: true
 
 require_relative "../test_helper"
+require "timeout"
 
 # G6 structured logging core: level filtering, env override, single-line
 # format, and emit error-isolation.
 class TestLog < Minitest::Test
+  # Splits each write in two with a thread yield between halves: without
+  # serialized emit, concurrent writers interleave fragments deterministically.
+  class YieldingSink
+    attr_reader :chunks
+
+    def initialize
+      @chunks = []
+    end
+
+    def puts(line)
+      midpoint = line.length / 2
+      @chunks << line[0, midpoint]
+      Thread.pass
+      @chunks << line[midpoint..]
+    end
+    alias write puts
+
+    def flush; end
+  end
+
   def with_log_level(level)
     old = ENV.fetch("RUBIK_LOG_LEVEL", nil)
     ENV["RUBIK_LOG_LEVEL"] = level
@@ -104,5 +125,58 @@ class TestLog < Minitest::Test
     assert_includes err, "[rubik] warn fw: progname block message"
     refute_includes err, "hidden debug"
     refute block_called_at_debug, "Forwarder must not evaluate block when level is filtered"
+  end
+
+  def test_concurrent_emits_serialize_writes_without_interleaving
+    sink = YieldingSink.new
+    original_stderr = $stderr
+    $stderr = sink
+    worker_count = 8
+    lines_per_worker = 25
+    start = Queue.new
+    workers = Array.new(worker_count) do |worker|
+      Thread.new do
+        start.pop
+        lines_per_worker.times { |i| Rubik::Log.warn(:test, "t#{worker}-i#{i}") }
+      end
+    end
+    worker_count.times { start << :go }
+
+    joined = workers.map { |worker| worker.join(5) }
+    assert joined.all?, "concurrent emits must finish without deadlock"
+    assert_equal worker_count * lines_per_worker * 2, sink.chunks.size
+
+    expected = Array.new(worker_count) do |worker|
+      Array.new(lines_per_worker) { |i| "[rubik] warn test: t#{worker}-i#{i}" }
+    end.flatten
+    assert_equal expected.sort, sink.chunks.each_slice(2).map(&:join).sort
+  ensure
+    $stderr = original_stderr
+  end
+
+  def test_reentrant_emit_completes_without_deadlock
+    lines = []
+    nested_sink = StringIO.new
+    nested = false
+    original_stderr = $stderr
+    sink = Object.new
+    sink.define_singleton_method(:write) { |_data| nil }
+    sink.define_singleton_method(:flush) { nil }
+    sink.define_singleton_method(:puts) do |line|
+      lines << line
+      next if nested
+
+      nested = true
+      $stderr = nested_sink
+      Rubik::Log.warn(:test, "nested")
+    end
+    $stderr = sink
+
+    Timeout.timeout(3) { Rubik::Log.warn(:test, "outer") }
+
+    assert_equal ["[rubik] warn test: outer"], lines
+    assert_equal "[rubik] warn test: nested\n", nested_sink.string
+  ensure
+    $stderr = original_stderr
   end
 end

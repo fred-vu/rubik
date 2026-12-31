@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "monitor"
+
 # Central leveled logging core (G6 early slice): one seam for runtime
 # diagnostics, replacing ad-hoc Kernel#warn call sites as they are triaged
 # (bare-rescue/warn migration tracked in _plan/59-cekirdek-guvenligi-sentez-
@@ -15,6 +17,11 @@ module Rubik
   module Log
     LEVELS = { debug: 0, info: 1, warn: 2, error: 3 }.freeze
     WARN_ONCE_MUTEX = Mutex.new
+    # Monitor (not a plain Mutex): a custom $stderr writer or a message whose
+    # to_s logs can re-enter emit from the same thread; a plain Mutex would
+    # raise ThreadError (swallowed by emit's rescue), silently dropping the
+    # nested line instead of serializing it.
+    EMIT_MONITOR = Monitor.new
     MAX_WARN_ONCE_KEYS = 1024
     @warned_keys = {}
 
@@ -47,10 +54,17 @@ module Rubik
     def emit(level_name, subsystem, message)
       return if LEVELS.fetch(level_name) < level
 
-      # $stderr.puts, not Kernel#warn: warn is silenced when $VERBOSE is nil
-      # (bundler/rake -W0), which would make logging vanish in test and
-      # bundler contexts.
-      $stderr.puts "[rubik] #{level_name} #{subsystem}: #{message}" # rubocop:disable Style/StderrPuts
+      line = "[rubik] #{level_name} #{subsystem}: #{message}"
+      EMIT_MONITOR.synchronize do
+        # Capture $stderr once per emit inside the lock so a concurrent swap
+        # (Minitest capture_io / assert_silent) cannot split one line across
+        # two IO objects, and serialize writes against Ruby's write-vs-close
+        # race on $stderr (Windows parallel CI segfault).
+        # $stderr.puts, not Kernel#warn: warn is silenced when $VERBOSE is nil
+        # (bundler/rake -W0), which would make logging vanish in test and
+        # bundler contexts.
+        $stderr.puts line # rubocop:disable Style/StderrPuts
+      end
     rescue StandardError
       nil
     end
