@@ -179,4 +179,51 @@ class TestLog < Minitest::Test
   ensure
     $stderr = original_stderr
   end
+
+  # Issue #1368: a leaked emitting thread must survive another thread swapping
+  # and closing the swapped-in capture IO. Serializing swap/close with emit
+  # prevents the write-vs-close overlap that segfaults inside MRI's IO write
+  # path on Windows (not rescuable as a Ruby exception).
+  def test_emit_survives_stderr_swap_and_close_under_concurrency
+    original_stderr = $stderr
+    stop = Queue.new
+    emitted = 0
+    worker = Thread.new do
+      loop do
+        break unless stop.empty?
+
+        Rubik::Log.warn(:test, "race-#{emitted += 1}")
+        Thread.pass
+      end
+    end
+
+    # A real fd-backed sink exercises IO close (the Windows segfault path);
+    # drain the reader so a full pipe buffer never stalls the emitting thread.
+    reader, pipe_writer = IO.pipe
+    drain = Thread.new { reader.read until reader.eof? }
+    previous = pipe_writer
+    last_capture = nil
+    20.times do
+      capture = StringIO.new
+      Rubik::Log::EMIT_MONITOR.synchronize do
+        $stderr = capture
+        previous.close unless previous.closed?
+      end
+      previous = capture
+      last_capture = capture
+      Thread.pass
+    end
+
+    stop << :done
+    assert worker.join(5), "concurrent emit must finish without deadlock"
+    assert_operator emitted, :>, 0
+    assert last_capture.string.lines.all? { |line| line.start_with?("[rubik] warn test: race-") && line.end_with?("\n") },
+           "lines reaching the final capture must be intact"
+  ensure
+    Rubik::Log::EMIT_MONITOR.synchronize { $stderr = original_stderr }
+    previous&.close unless previous&.closed?
+    pipe_writer.close unless pipe_writer.closed?
+    drain&.join(2)
+    reader.close unless reader.closed?
+  end
 end

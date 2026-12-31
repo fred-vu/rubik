@@ -67,6 +67,40 @@ assert_supported_minitest!
 require "minitest/autorun"
 require "rubik"
 
+# Issue #1368: Minitest's capture_io swaps $stderr without holding
+# Rubik::Log::EMIT_MONITOR. A leaked thread inside Log.emit can therefore be
+# writing to (or, for a closing capture sink, closing) the same IO object
+# while capture_io swaps/restores it — on Windows/Ruby 4.0 that write-vs-close
+# race segfaults inside rb_io_write/memcpy, which Ruby cannot rescue. Serialize
+# only the SWAP and RESTORE against emit (never the yielded block: async boot
+# tests join a thread that emits logs while capture_io is active, so holding
+# the monitor across the block would deadlock).
+module RubikTestStderrSwapSafety
+  def capture_io
+    _synchronize do
+      captured_stdout = StringIO.new
+      captured_stderr = StringIO.new
+      orig_stdout = $stdout
+      orig_stderr = $stderr
+      Rubik::Log::EMIT_MONITOR.synchronize do
+        $stdout = captured_stdout
+        $stderr = captured_stderr
+      end
+      begin
+        yield
+        return captured_stdout.string, captured_stderr.string
+      ensure
+        Rubik::Log::EMIT_MONITOR.synchronize do
+          $stdout = orig_stdout
+          $stderr = orig_stderr
+        end
+      end
+    end
+  end
+end
+
+Minitest::Assertions.prepend(RubikTestStderrSwapSafety)
+
 # Shared integration harnesses (G5): scripted LLM provider + agent-loop factory.
 require_relative "support/scripted_agent_harness"
 require_relative "support/turn_scenario_harness"

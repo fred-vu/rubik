@@ -23,6 +23,24 @@ module Rubik
     # nested line instead of serializing it.
     EMIT_MONITOR = Monitor.new
     MAX_WARN_ONCE_KEYS = 1024
+    # The default $stderr is a mutable global: Minitest capture_io swaps it,
+    # and unrelated writers (Kernel#warn, Rubik::Platform.debug_warn) do not
+    # hold EMIT_MONITOR. A write to that shared IO object can race with a
+    # concurrent close/reopen from another thread and segfault inside MRI's
+    # rb_io_write/memcpy on Windows (issue #1368) — a C-level fault that
+    # emit's StandardError rescue cannot catch. Capture a private, never-
+    # autoclosing IO on fd 2 at load: its rb_io_t is reachable only through
+    # EMIT_MONITOR, so no foreign thread can mutate or free its write buffer.
+    # Swapped $stderr targets (test capture sinks) are written under the same
+    # monitor so callers that swap/close them can synchronize with emit.
+    DEFAULT_STDERR = $stderr
+    STABLE_STDERR = begin
+      io = IO.for_fd(DEFAULT_STDERR.fileno, "w", autoclose: false)
+      io.sync = true
+      io
+    rescue StandardError
+      DEFAULT_STDERR
+    end
     @warned_keys = {}
 
     module_function
@@ -56,14 +74,17 @@ module Rubik
 
       line = "[rubik] #{level_name} #{subsystem}: #{message}"
       EMIT_MONITOR.synchronize do
-        # Capture $stderr once per emit inside the lock so a concurrent swap
+        # Resolve $stderr once per emit inside the lock so a concurrent swap
         # (Minitest capture_io / assert_silent) cannot split one line across
-        # two IO objects, and serialize writes against Ruby's write-vs-close
-        # race on $stderr (Windows parallel CI segfault).
-        # $stderr.puts, not Kernel#warn: warn is silenced when $VERBOSE is nil
+        # two IO objects. When $stderr is still the load-time default, write
+        # through STABLE_STDERR so a foreign thread closing/reopening the
+        # global $stderr cannot free the IO buffer mid-write (Windows
+        # parallel CI segfault).
+        # puts, not Kernel#warn: warn is silenced when $VERBOSE is nil
         # (bundler/rake -W0), which would make logging vanish in test and
         # bundler contexts.
-        $stderr.puts line # rubocop:disable Style/StderrPuts
+        target = $stderr.equal?(DEFAULT_STDERR) ? STABLE_STDERR : $stderr
+        target.puts line
       end
     rescue StandardError
       nil
