@@ -93,7 +93,7 @@ module Rubik
 
       def capture_prompt_env_snapshot
         PromptEnvSnapshot.new(
-          ast_graph: Rubik::Coeffects.get(@runtime_manager&.context, Rubik::Coeffects::AST_GRAPH),
+          ast_graph: Rubik::Coeffects.get(@shell_deps.runtime_manager&.context, Rubik::Coeffects::AST_GRAPH),
           lsp_manager: @lsp_manager
         )
       end
@@ -102,11 +102,11 @@ module Rubik
       # Phase 2 sözleşmesi): orchestrator coeffect'leri çözer, prompt
       # katmanı yalnız render eder.
       def render_system_prompt(mode:, plan_only:, extra_context:, env_snapshot: nil)
-        ast_graph = env_snapshot ? env_snapshot.ast_graph_view : Rubik::Coeffects.get(@runtime_manager&.context, Rubik::Coeffects::AST_GRAPH)
+        ast_graph = env_snapshot ? env_snapshot.ast_graph_view : Rubik::Coeffects.get(@shell_deps.runtime_manager&.context, Rubik::Coeffects::AST_GRAPH)
         lsp_manager = env_snapshot ? env_snapshot.lsp_manager_view : @lsp_manager
         services = Rubik::Prompt::Services.from_shell(
           @shell,
-          skills_index: Rubik::Coeffects.get(@runtime_manager&.context, Rubik::Coeffects::SKILL_MANAGER)&.prompt_index,
+          skills_index: Rubik::Coeffects.get(@shell_deps.runtime_manager&.context, Rubik::Coeffects::SKILL_MANAGER)&.prompt_index,
           type_registry: resolve_type_registry,
           ast_graph: ast_graph,
           lsp_manager: lsp_manager,
@@ -116,7 +116,7 @@ module Rubik
           extra_context: extra_context
         )
         Rubik::Prompt::ContextBuilder.build_system_prompt(
-          mode: mode, tool_schemas: plan_only ? [] : @tool_registry.schemas,
+          mode: mode, tool_schemas: plan_only ? [] : @shell_deps.tool_registry.schemas,
           native_tools: !plan_only, services: services
         )
       end
@@ -124,8 +124,8 @@ module Rubik
       # Fingerprint of the environment factors affecting the rendered system
       # prompt — avoids regeneration (keeps prompt caching) while unchanged.
       def prompt_state_fingerprint(plan_only: false, env_snapshot: nil)
-        tools = plan_only ? [] : (@tool_registry&.schemas&.map { |s| s[:name] || s["name"] } || [])
-        skills = Rubik::Coeffects.get(@runtime_manager&.context, Rubik::Coeffects::SKILL_MANAGER)&.prompt_index
+        tools = plan_only ? [] : (@shell_deps.tool_registry&.schemas&.map { |s| s[:name] || s["name"] } || [])
+        skills = Rubik::Coeffects.get(@shell_deps.runtime_manager&.context, Rubik::Coeffects::SKILL_MANAGER)&.prompt_index
         type_reg = resolve_type_registry
         subagents = type_reg.list.map { |t| t.respond_to?(:name) ? t.name : t.to_s } if type_reg.respond_to?(:list)
         dirty = @buffer_manager.dirty_files if @buffer_manager.respond_to?(:dirty_files)
@@ -138,12 +138,12 @@ module Rubik
                       0
                     end
         ast_fp = ast_status_fingerprint(env_snapshot: env_snapshot)
-        model_can_apply = Rubik::Config.get(@config, "buffer.model_can_apply", true) != false
+        model_can_apply = Rubik::Config.get(@shell_deps.config, "buffer.model_can_apply", true) != false
         [tools, skills, subagents, dirty, lsp_diags, ast_fp, model_can_apply].hash
       end
 
       def ast_status_fingerprint(env_snapshot: nil)
-        graph = env_snapshot ? env_snapshot.ast_graph : Rubik::Coeffects.get(@runtime_manager&.context, Rubik::Coeffects::AST_GRAPH)
+        graph = env_snapshot ? env_snapshot.ast_graph : Rubik::Coeffects.get(@shell_deps.runtime_manager&.context, Rubik::Coeffects::AST_GRAPH)
         return nil unless graph
 
         status = if env_snapshot
@@ -175,12 +175,13 @@ module Rubik
       end
 
       def resolve_type_registry
-        if @runtime_manager&.context.respond_to?(:get)
-          sup = Rubik::Coeffects.get(@runtime_manager.context, Rubik::Coeffects::SUBAGENT_SUPERVISOR)
+        manager = @shell_deps.runtime_manager
+        if manager&.context.respond_to?(:get)
+          sup = Rubik::Coeffects.get(manager.context, Rubik::Coeffects::SUBAGENT_SUPERVISOR)
           return sup.type_registry if sup&.type_registry
         end
 
-        Rubik::Orchestrator::Subagent::TypeRegistry.new if @tool_registry&.get("invoke_subagent") && defined?(Rubik::Orchestrator::Subagent::TypeRegistry)
+        Rubik::Orchestrator::Subagent::TypeRegistry.new if @shell_deps.tool_registry&.get("invoke_subagent") && defined?(Rubik::Orchestrator::Subagent::TypeRegistry)
       rescue StandardError => e
         Rubik::Platform.debug_warn("type registry resolution failed (#{e.class}: #{e.message}); subagent typing degraded")
         nil

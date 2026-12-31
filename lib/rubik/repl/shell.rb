@@ -3,6 +3,7 @@
 require "reline"
 require "stringio"
 require "English"
+require "monitor"
 require_relative "command_parser"
 require_relative "command_registry"
 require_relative "command_runner"
@@ -95,6 +96,7 @@ module Rubik
         @pending_line = nil
         @pending_line_at = nil
         @stopped = false
+        @stop_monitor = Monitor.new
         @conversation_history = []
         # The in-flight Orchestrator::Loop during a free-text/goal turn, nil at
         # idle. Set for the duration of a turn only (same-thread, synchronous
@@ -209,7 +211,7 @@ module Rubik
 
       def run(input_stream = nil)
         @running = true
-        @stopped = false # a Shell may be reused after an idempotent stop
+        @stop_monitor.synchronize { @stopped = false } # a Shell may be reused after an idempotent stop
         completed = false
 
         if input_stream
@@ -231,59 +233,67 @@ module Rubik
       end
 
       def stop(unwinding: false)
-        return if @stopped
+        # Issue #1364: check, claim, and teardown in one monitor section so
+        # concurrent stops never double-run steps or let a second caller return
+        # before teardown finishes. Monitor is reentrant for same-thread nested
+        # stops (!quit, dispose inverses), which see @stopped and return at
+        # once; teardown steps only join threads that never call stop, so
+        # holding the monitor cannot deadlock.
+        @stop_monitor.synchronize do
+          return if @stopped
 
-        @stopped = true
+          @stopped = true
 
-        # Every step runs unconditionally — a deferred signal must never skip
-        # the steps after it (issue #756) — and the FIRST signal wins.
-        signals = []
-        run_step = ->(label, &block) { signals << isolate_stop_step(label, &block) }
+          # Every step runs unconditionally — a deferred signal must never skip
+          # the steps after it (issue #756) — and the FIRST signal wins.
+          signals = []
+          run_step = ->(label, &block) { signals << isolate_stop_step(label, &block) }
 
-        run_step.call("dirty-buffer warning") do
-          if @buffer_manager&.dirty? && (@config.nil? || Rubik::Config.get(@config, "buffer.exit_guard", true) != false)
-            count = @buffer_manager.dirty_files.size
-            @output.puts "⚠️ Warning: You have #{count} unapplied dirty buffer change(s)! Run '!apply' to persist or '!diff' to review."
+          run_step.call("dirty-buffer warning") do
+            if @buffer_manager&.dirty? && (@config.nil? || Rubik::Config.get(@config, "buffer.exit_guard", true) != false)
+              count = @buffer_manager.dirty_files.size
+              @output.puts "⚠️ Warning: You have #{count} unapplied dirty buffer change(s)! Run '!apply' to persist or '!diff' to review."
+            end
           end
+          run_step.call("spinner kill") { @ui_renderer&.spinner&.kill }
+          run_step.call("input history clear") { clear_input_history }
+          run_step.call("background indexer teardown") { stop_background_indexer }
+          cleanups = @config_cleanups || []
+          @config_cleanups = []
+          cleanups.reverse_each { |cleanup| run_step.call("config cleanup") { cleanup.call } }
+          # Ordering is load-bearing: disposing the runtime manager drains the
+          # ctx.on_dispose inverses (including LSP and MCP stop_all, and the
+          # subagent-notice unsubscribe) BEFORE shutdown_all kills subagents,
+          # so kill-time completion events find no listener and never spam the
+          # terminal on exit. Subsequent stop_all calls are idempotent no-ops.
+          # Issue #1262: detach the guard's shell back-reference so a guard
+          # reused after this shell stops cannot prompt through a dead shell.
+          run_step.call("guard shell detach") do
+            @guard.shell = nil if @guard.is_a?(Rubik::Security::Guard) && @guard.shell.equal?(self)
+          end
+          run_step.call("runtime disposal") { @runtime_manager&.dispose! }
+          run_step.call("subagent shutdown") { @subagent_supervisor&.shutdown_all }
+          run_step.call("LSP shutdown") { @lsp_manager&.stop_all }
+          run_step.call("MCP shutdown") { @mcp_manager&.stop_all }
+          # Issue #1256: final session step — a boot that only typed !quit/!exit
+          # leaves no session file behind. Runs after every other teardown step
+          # (turn execution has ceased) and only ever touches the recorder's
+          # own current file; the recorder itself decides triviality and never
+          # raises, and run_step isolates any foreign recorder double.
+          run_step.call("session discard") { @recorder&.discard_if_empty! }
+          deferred_signal = signals.compact.first
+          Rubik.current_shell = nil if Rubik.current_shell == self
+          Rubik.runtime_manager = nil if Rubik.runtime_manager == @runtime_manager
+          @running = false
+          # Issue #756: a Ctrl+C landing mid-teardown (the SIGINT trap is still
+          # live on the exit path) is deferred above, so every remaining step
+          # and the ambient-handle reset still run. The FIRST signal re-raises
+          # here — unless the caller is already unwinding. Issue #785: `$!` is
+          # non-nil for the whole dynamic extent of a rescue, not only for an
+          # exception that will propagate, so the enclosing ensure passes an
+          # explicit `unwinding:` instead (isolate_stop_step contract below).
+          raise deferred_signal if deferred_signal && !unwinding
         end
-        run_step.call("spinner kill") { @ui_renderer&.spinner&.kill }
-        run_step.call("input history clear") { clear_input_history }
-        run_step.call("background indexer teardown") { stop_background_indexer }
-        cleanups = @config_cleanups || []
-        @config_cleanups = []
-        cleanups.reverse_each { |cleanup| run_step.call("config cleanup") { cleanup.call } }
-        # Ordering is load-bearing: disposing the runtime manager drains the
-        # ctx.on_dispose inverses (including LSP and MCP stop_all, and the
-        # subagent-notice unsubscribe) BEFORE shutdown_all kills subagents,
-        # so kill-time completion events find no listener and never spam the
-        # terminal on exit. Subsequent stop_all calls are idempotent no-ops.
-        # Issue #1262: detach the guard's shell back-reference so a guard
-        # reused after this shell stops cannot prompt through a dead shell.
-        run_step.call("guard shell detach") do
-          @guard.shell = nil if @guard.is_a?(Rubik::Security::Guard) && @guard.shell.equal?(self)
-        end
-        run_step.call("runtime disposal") { @runtime_manager&.dispose! }
-        run_step.call("subagent shutdown") { @subagent_supervisor&.shutdown_all }
-        run_step.call("LSP shutdown") { @lsp_manager&.stop_all }
-        run_step.call("MCP shutdown") { @mcp_manager&.stop_all }
-        # Issue #1256: final session step — a boot that only typed !quit/!exit
-        # leaves no session file behind. Runs after every other teardown step
-        # (turn execution has ceased) and only ever touches the recorder's
-        # own current file; the recorder itself decides triviality and never
-        # raises, and run_step isolates any foreign recorder double.
-        run_step.call("session discard") { @recorder&.discard_if_empty! }
-        deferred_signal = signals.compact.first
-        Rubik.current_shell = nil if Rubik.current_shell == self
-        Rubik.runtime_manager = nil if Rubik.runtime_manager == @runtime_manager
-        @running = false
-        # Issue #756: a Ctrl+C landing mid-teardown (the SIGINT trap is still
-        # live on the exit path) is deferred above, so every remaining step
-        # and the ambient-handle reset still run. The FIRST signal re-raises
-        # here — unless the caller is already unwinding. Issue #785: `$!` is
-        # non-nil for the whole dynamic extent of a rescue, not only for an
-        # exception that will propagate, so the enclosing ensure passes an
-        # explicit `unwinding:` instead (isolate_stop_step contract below).
-        raise deferred_signal if deferred_signal && !unwinding
       end
       alias close stop
       alias dispose stop

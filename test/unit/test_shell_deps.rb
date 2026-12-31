@@ -131,4 +131,38 @@ class TestShellDeps < Minitest::Test
     @deps.dispose_run_context!
     assert_predicate ctx, :disposed?
   end
+
+  # ── Live shell-owned services (issue #1364) ────────────────────────
+
+  def test_shell_services_are_read_live_after_loop_and_deps_creation
+    shell = Struct.new(:config, :runtime_manager, :tool_registry, :buffer_manager, :lsp_manager).new(
+      { "v" => 1 }, :manager_a, :registry_a, nil, nil
+    )
+    loop_inst = Rubik::Orchestrator::Loop.new(provider: Object.new, tool_registry: :registry_a, shell: shell)
+    deps = Rubik::Orchestrator::ShellDeps.new(loop_inst)
+
+    assert_equal({ "v" => 1 }, deps.config)
+    assert_equal :manager_a, deps.runtime_manager
+    assert_equal :registry_a, deps.tool_registry
+    assert_equal 1, loop_inst.safe_config("v", 0)
+
+    shell.config = { "v" => 2 }
+    shell.runtime_manager = :manager_b
+    shell.tool_registry = :registry_b
+
+    assert_equal({ "v" => 2 }, deps.config)
+    assert_equal :manager_b, deps.runtime_manager
+    assert_equal :registry_b, deps.tool_registry
+    assert_equal({ "v" => 2 }, loop_inst.config)
+    assert_equal :manager_b, loop_inst.runtime_manager
+    assert_equal :registry_b, loop_inst.tool_registry
+    assert_equal 2, loop_inst.safe_config("v", 0)
+
+    manager = Rubik::Runtime::Manager.new
+    shell.runtime_manager = manager
+    deps.open_run_context!
+    assert_same manager.context, loop_inst.loop_context.parent
+  ensure
+    loop_inst&.loop_context&.dispose
+  end
 end

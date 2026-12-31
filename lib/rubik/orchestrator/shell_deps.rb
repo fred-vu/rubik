@@ -61,7 +61,7 @@ module Rubik
       end
 
       def open_run_context!
-        @loop.loop_context = @loop.runtime_manager&.context&.extend
+        @loop.loop_context = runtime_manager&.context&.extend
       end
 
       def dispose_run_context!
@@ -88,8 +88,18 @@ module Rubik
         @loop.emergency_compact_and_notify!(reason)
       end
 
-      def runtime_manager
-        @loop.runtime_manager if @loop.respond_to?(:runtime_manager)
+      # Shell-owned services are read live on every call (issue #1364): a
+      # runtime manager / config / tool registry swap on the Shell is visible
+      # without rebuilding the Loop. Fall back to Loop's own reader only when
+      # no shell value exists (shell-less embedders and unit-test doubles).
+      def runtime_manager = live(:runtime_manager)
+      def config = live(:config)
+      def tool_registry = live(:tool_registry)
+
+      # Shared live-read seam used by Loop's own service readers as well.
+      def shell_service(name)
+        shell = @loop.shell if @loop.respond_to?(:shell)
+        shell.public_send(name) if shell.respond_to?(name)
       end
 
       def respond_to_missing?(name, include_private = false)
@@ -100,6 +110,12 @@ module Rubik
         return @loop.public_send(name, *, &) if SURFACE.include?(name) && @loop.respond_to?(name)
 
         super
+      end
+
+      private
+
+      def live(name)
+        shell_service(name) || (@loop.public_send(name) if @loop.respond_to?(name))
       end
     end
   end

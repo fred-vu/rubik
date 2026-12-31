@@ -128,4 +128,49 @@ class TestShellStop < Minitest::Test
                  "the deferred signal must be raised only after every teardown step ran"
     refute shell.running?
   end
+
+  # Issue #1364: concurrent stop callers must never double-run teardown steps
+  # or return while another thread is still mid-teardown.
+  def test_concurrent_stops_run_teardown_steps_exactly_once
+    shell = build_shell
+    steps = []
+    shell.runtime_manager.define_singleton_method(:dispose!) do
+      steps << :runtime_disposal
+      sleep 0.02 # widen the check/claim window for the competing callers
+    end
+    shell.mcp_manager.define_singleton_method(:stop_all) { steps << :mcp }
+    cleanups = []
+    shell.instance_variable_set(:@config_cleanups, [-> { cleanups << :cleanup }])
+
+    gate = Queue.new
+    threads = 6.times.map do
+      Thread.new do
+        gate.pop
+        shell.stop
+      end
+    end
+    6.times { gate << true }
+    threads.each(&:join)
+
+    assert_equal [:runtime_disposal, :mcp], steps
+    assert_equal [:cleanup], cleanups
+    refute shell.running?
+  end
+
+  def test_reentrant_stop_from_a_dispose_inverse_does_not_deadlock_or_rerun_steps
+    shell = build_shell
+    steps = []
+    nested_result = :unset
+    shell.runtime_manager.define_singleton_method(:dispose!) do
+      steps << :runtime_disposal
+      nested_result = shell.stop
+    end
+    shell.mcp_manager.define_singleton_method(:stop_all) { steps << :mcp }
+
+    shell.stop
+
+    assert_equal [:runtime_disposal, :mcp], steps
+    assert_nil nested_result
+    refute shell.running?
+  end
 end

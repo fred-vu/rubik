@@ -29,12 +29,20 @@ module Rubik
       include LoopPromptSync
 
       attr_accessor :history, :invalid_tool_count, :last_turn_streamed, :context_warning_emitted, :loop_context
-      attr_reader :max_steps, :step_count, :model, :total_tokens, :warn_at_ratio, :runtime_manager, :context_limit, :max_output_tokens, :config
+      attr_reader :max_steps, :step_count, :model, :total_tokens, :warn_at_ratio, :context_limit, :max_output_tokens
       # Collaborator-facing state (Plan 54 D-5): loop state stays on Loop; collaborators reach it via these accessors.
-      attr_reader :provider, :on_step, :tool_registry, :shell, :buffer_manager, :lsp_manager, :step_executor,
+      attr_reader :provider, :on_step, :shell, :buffer_manager, :lsp_manager, :step_executor,
                   :budget_manager, :stream_manager, :activity,
                   :subagent_notice_inbox, :goal_wait, :continuation_manager, :resume_window,
                   :turn_executor, :provider_resolver
+
+      # Shell-owned services (issue #1364): read live through ShellDeps so a
+      # runtime manager / config / tool registry swap on the Shell is visible
+      # to both Loop and its collaborators. The ivars below are shell-less
+      # fallbacks only and are never populated from the shell.
+      def config = @shell_deps.shell_service(:config) || @config
+      def runtime_manager = @shell_deps.shell_service(:runtime_manager) || @runtime_manager
+      def tool_registry = @shell_deps.shell_service(:tool_registry) || @tool_registry
 
       # Channel-owned counter (TurnExecutor::NudgePolicy); public reader name is load-bearing.
       def empty_response_count = turn_executor.nudge_policy.count
@@ -47,16 +55,13 @@ module Rubik
         @warn_at_ratio = (warn_at_ratio || 0.75).to_f
         @model = model
         @on_step = on_step
-        # Shell must be STABLE from construction through run(): services are
-        # snapshotted here while the prompt re-reads readers at run() start.
         @shell = shell
+        @shell_deps = ShellDeps.new(self)
         @buffer_manager = shell&.buffer_manager
         @lsp_manager = shell&.lsp_manager
-        @config = shell&.config
         @root_dir = File.expand_path(shell&.buffer_manager&.root_dir || Dir.pwd)
-        @runtime_manager = shell&.runtime_manager
         @context_limit = context_limit || 32_768
-        @max_output_tokens = (max_output_tokens || Rubik::Config.get(@config, "llm.default_max_output_tokens", 4_096)).to_i
+        @max_output_tokens = (max_output_tokens || Rubik::Config.get(config, "llm.default_max_output_tokens", 4_096)).to_i
         @loop_context = nil
         @step_count = 0
         @history = []
@@ -68,17 +73,16 @@ module Rubik
         @activity = ActivityLog.new
         # Collaborators reach loop state only through the ShellDeps façade;
         # provider-config resolution follows the same extraction pattern.
-        @shell_deps = ShellDeps.new(self)
         @step_executor = StepExecutor.new(@shell_deps)
         @budget_manager = BudgetManager.new(@shell_deps)
         @stream_manager = StreamManager.new(@shell_deps)
-        @continuation_manager = ContinuationManager.new(config: @config)
+        @continuation_manager = ContinuationManager.new(config: config)
         @subagent_notice_inbox = SubagentNoticeInbox.new
         @goal_mode = false
         @goal_wait = GoalWait.new(@shell_deps)
         @resume_window = ResumeWindow.new(@shell_deps)
         @turn_executor = TurnExecutor.new(channel: TurnExecutor::UserChannel.new(self))
-        @provider_resolver = Rubik::LLM::ProviderResolver.new(provider: @provider, config: @config)
+        @provider_resolver = Rubik::LLM::ProviderResolver.new(provider: @provider, config: config)
         @last_prompt_fingerprint = nil
         @plan_only = false
       end
@@ -128,13 +132,13 @@ module Rubik
         @context_warning_emitted = false
         @activity&.reset!
         continuation_manager&.reset!
-        @loop_context = (context || @runtime_manager&.context)&.extend
+        @loop_context = (context || @shell_deps.runtime_manager&.context)&.extend
 
         begin
           target_model = model || @model
           @active_model = target_model
           opts = target_model ? { model: target_model } : {}
-          opts[:tools] = @tool_registry.schemas unless plan_only
+          opts[:tools] = @shell_deps.tool_registry.schemas unless plan_only
 
           mode = loop_mode(plan_only, goal_mode)
 
@@ -158,7 +162,7 @@ module Rubik
             @history << sanitized if sanitized
           end
 
-          Rubik::Storage::Vakanuvis::Orientation.inject_session_start!(@history, @runtime_manager, config: @config)
+          Rubik::Storage::Vakanuvis::Orientation.inject_session_start!(@history, @shell_deps.runtime_manager, config: @shell_deps.config)
           @history << { role: "user", content: formatted_task }
 
           on_run_ready&.call(self)
@@ -275,7 +279,7 @@ module Rubik
       end
 
       def safe_config(key, default)
-        Rubik::Config.get(@config, key, default)
+        Rubik::Config.get(@shell_deps.config, key, default)
       rescue KeyError, TypeError, NoMethodError
         default
       end
@@ -305,7 +309,7 @@ module Rubik
         if plan_only
           opts.delete(:tools)
         else
-          opts[:tools] = @tool_registry.schemas
+          opts[:tools] = @shell_deps.tool_registry.schemas
         end
         opts
       end
@@ -357,7 +361,7 @@ module Rubik
           if plan_only
             opts.delete(:tools)
           else
-            opts[:tools] = @tool_registry.schemas
+            opts[:tools] = @shell_deps.tool_registry.schemas
           end
 
           prov_name = provider_registry_key || "custom"
@@ -389,10 +393,10 @@ module Rubik
       # izolasyonu: doğrulama asla akışı bozmaz.
       def verify_goal_ledger!
         # Coeffect çözümü çağıranındır: Verifier Loop'un iç yüzünü tanımaz.
-        ledger = Rubik::Coeffects.get(@runtime_manager&.context, Rubik::Coeffects::GOAL_LEDGER)
+        ledger = Rubik::Coeffects.get(@shell_deps.runtime_manager&.context, Rubik::Coeffects::GOAL_LEDGER)
         return unless ledger
 
-        Rubik::Orchestrator::GoalLedger::Verifier.verify!(ledger, trigger: :step, root_dir: @root_dir, config: @config)
+        Rubik::Orchestrator::GoalLedger::Verifier.verify!(ledger, trigger: :step, root_dir: @root_dir, config: @shell_deps.config)
       rescue StandardError => e
         # Dürüst kanal (Log.warn): doğrulama çöktüğünde drift tespiti
         # sessizce duramaz (sessiz-yutma yasağı; debug_warn ENV-gated no-op).
@@ -400,7 +404,7 @@ module Rubik
       end
 
       def refresh_goal_ledger_row!
-        ledger = Rubik::Coeffects.get(@runtime_manager&.context, Rubik::Coeffects::GOAL_LEDGER)
+        ledger = Rubik::Coeffects.get(@shell_deps.runtime_manager&.context, Rubik::Coeffects::GOAL_LEDGER)
         ledger&.refresh_in_history!(@history)
       rescue StandardError => e
         Rubik::Log.warn(:orchestrator, "goal ledger refresh failed (#{e.class}: #{e.message}); step continues")
@@ -425,7 +429,7 @@ module Rubik
         # call before the stream/batch branch covers both wire exits; the
         # identity is the shell coeffect (same anchor as the subagent lane).
         provider_resolver.apply_session_header!(
-          effective_opts, Rubik::LLM::SessionHeader.session_key_from_context(@runtime_manager&.context)
+          effective_opts, Rubik::LLM::SessionHeader.session_key_from_context(@shell_deps.runtime_manager&.context)
         )
 
         if streaming_enabled && @provider.respond_to?(:stream_chat)
@@ -437,7 +441,7 @@ module Rubik
 
       def execute_batch_request(opts)
         @last_turn_streamed = false
-        ProviderRecovery.with_recovery(config: @config, compact: method(:emergency_compact_and_notify!)) do
+        ProviderRecovery.with_recovery(config: @shell_deps.config, compact: method(:emergency_compact_and_notify!)) do
           @provider.complete(@history, opts)
         end
       end
