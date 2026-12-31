@@ -19,19 +19,16 @@ class TestREPLLifecycleDiagnostics < Minitest::Test
   def test_debug_warn_emits_when_verbose_is_nil
     old_verbose = $VERBOSE
     old_debug = ENV.fetch("RUBIK_DEBUG", nil)
-    old_stderr = $stderr
     captured = nil
     $VERBOSE = nil
     ENV["RUBIK_DEBUG"] = "1"
-    $stderr = StringIO.new
-    begin
+    RubikTestStderrSafety.swap(StringIO.new) do |sink|
       host.send(:debug_warn, "lifecycle warning")
-      captured = $stderr.string
-    ensure
-      $stderr = old_stderr
-      restore_env(old_debug)
-      $VERBOSE = old_verbose
+      captured = sink.string
     end
+  ensure
+    restore_env(old_debug)
+    $VERBOSE = old_verbose
 
     assert_includes captured, "[WARN] lifecycle warning"
   end
@@ -39,16 +36,13 @@ class TestREPLLifecycleDiagnostics < Minitest::Test
   def test_debug_warn_silent_without_rubik_debug
     old_debug = ENV.fetch("RUBIK_DEBUG", nil)
     ENV.delete("RUBIK_DEBUG")
-    old_stderr = $stderr
     captured = nil
-    begin
-      $stderr = StringIO.new
+    RubikTestStderrSafety.swap(StringIO.new) do |sink|
       host.send(:debug_warn, "must not appear")
-      captured = $stderr.string
-    ensure
-      $stderr = old_stderr
-      restore_env(old_debug)
+      captured = sink.string
     end
+  ensure
+    restore_env(old_debug)
 
     assert_empty captured
   end
@@ -56,19 +50,16 @@ class TestREPLLifecycleDiagnostics < Minitest::Test
   def test_debug_warn_never_raises
     old_debug = ENV.fetch("RUBIK_DEBUG", nil)
     ENV["RUBIK_DEBUG"] = "1"
-    old_stderr = $stderr
     broken = Object.new
     def broken.write(*) = 1
     def broken.puts(*) = raise "broken emit target"
-    begin
-      $stderr = broken
+    RubikTestStderrSafety.swap(broken) do
       host.send(:debug_warn, "should be swallowed")
-    rescue StandardError => e
-      flunk("debug_warn raised: #{e.class}: #{e.message}")
-    ensure
-      $stderr = old_stderr
-      restore_env(old_debug)
     end
+  rescue StandardError => e
+    flunk("debug_warn raised: #{e.class}: #{e.message}")
+  ensure
+    restore_env(old_debug)
   end
 end
 

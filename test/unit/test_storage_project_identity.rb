@@ -291,12 +291,11 @@ class TestStorageProjectIdentity < Minitest::Test
   private
 
   def capture_stderr
-    old_stderr = $stderr
-    io = StringIO.new
-    $stderr = io
-    yield
-    io.string
-  ensure
-    $stderr = old_stderr
+    result = nil
+    RubikTestStderrSafety.swap(StringIO.new) do |sink|
+      yield
+      result = sink.string
+    end
+    result
   end
 end

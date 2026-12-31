@@ -103,7 +103,10 @@ module RubikTestStderrSafety
     end
 
     def string
-      Rubik::Log::EMIT_MONITOR.synchronize { @io.string }
+      # StringIO#string returns the LIVE mutable buffer; a caller reading or
+      # mutating it outside EMIT_MONITOR would race a concurrent append from a
+      # leaked emitter (realloc during memcpy). Hand back a snapshot.
+      Rubik::Log::EMIT_MONITOR.synchronize { @io.string.dup }
     end
 
     def close
@@ -133,8 +136,11 @@ module RubikTestStderrSafety
 
   def self.swap(sink)
     guarded = wrap(sink)
-    original = $stderr
-    Rubik::Log::EMIT_MONITOR.synchronize { $stderr = guarded }
+    original = Rubik::Log::EMIT_MONITOR.synchronize do
+      previous = $stderr
+      $stderr = guarded
+      previous
+    end
     yield guarded
   ensure
     Rubik::Log::EMIT_MONITOR.synchronize { $stderr = original }
@@ -146,11 +152,12 @@ module RubikTestStderrSwapSafety
     _synchronize do
       captured_stdout = RubikTestStderrSafety.wrap(StringIO.new)
       captured_stderr = RubikTestStderrSafety.wrap(StringIO.new)
-      orig_stdout = $stdout
-      orig_stderr = $stderr
-      Rubik::Log::EMIT_MONITOR.synchronize do
+      orig_stdout, orig_stderr = Rubik::Log::EMIT_MONITOR.synchronize do
+        previous_stdout = $stdout
+        previous_stderr = $stderr
         $stdout = captured_stdout
         $stderr = captured_stderr
+        [previous_stdout, previous_stderr]
       end
       begin
         yield

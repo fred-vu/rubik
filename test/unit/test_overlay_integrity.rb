@@ -57,15 +57,16 @@ class TestOverlayIntegrity < Minitest::Test
     ENV.delete("RUBIK_BOOTSTRAP_OVERLAYS")
   end
 
-  # $stderr takasını ensure ile geri alır: test kodu ortada patlarsa bile
-  # stderr tüm süreç boyunca StringIO'da kalıp sonraki testlerin çıktısını yutmaz.
+  # $stderr takasını EMIT_MONITOR altında geri alır: test kodu ortada patlarsa
+  # bile stderr tüm süreç boyunca StringIO'da kalıp sonraki testlerin çıktısını
+  # yutmaz; sızdırmış iş parçacıkları da aynı sink'e güvenli yazabilir.
   def capture_stderr
-    original = $stderr
-    $stderr = StringIO.new
-    yield
-    $stderr.string
-  ensure
-    $stderr = original
+    result = nil
+    RubikTestStderrSafety.swap(StringIO.new) do |sink|
+      yield
+      result = sink.string
+    end
+    result
   end
 
   def test_green_path_save_and_load

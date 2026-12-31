@@ -3,14 +3,6 @@
 require_relative "../test_helper"
 
 class TestContextDisposeHygiene < Minitest::Test
-  def setup
-    @orig_stderr = $stderr
-  end
-
-  def teardown
-    $stderr = @orig_stderr
-  end
-
   def capture_stderr
     result = nil
     RubikTestStderrSafety.swap(StringIO.new) do |sink|

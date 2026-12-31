@@ -254,6 +254,21 @@ class TestLog < Minitest::Test
     end, "lines reaching capture sinks must stay intact")
   end
 
+  # GuardedSink#string hands back a detached snapshot: returning StringIO's
+  # live buffer would let a caller mutate it (or GC/realloc it under a
+  # concurrent leaked emitter) while the sink appends to the same String.
+  def test_guarded_sink_string_returns_a_detached_snapshot
+    sink = RubikTestStderrSafety.wrap(StringIO.new)
+    sink.puts "first"
+    snapshot = sink.string
+    snapshot << "corrupted"
+    snapshot.clear
+    sink.puts "second"
+
+    assert_equal "first\nsecond\n", sink.string
+    refute_same sink.string, sink.string
+  end
+
   def test_stable_stderr_uses_a_private_handle
     refute_same Rubik::Log::DEFAULT_STDERR, Rubik::Log::STABLE_STDERR
     assert Rubik::Log::STABLE_STDERR.sync
