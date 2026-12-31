@@ -129,8 +129,6 @@ class TestLog < Minitest::Test
 
   def test_concurrent_emits_serialize_writes_without_interleaving
     sink = YieldingSink.new
-    original_stderr = $stderr
-    $stderr = sink
     worker_count = 8
     lines_per_worker = 25
     start = Queue.new
@@ -142,23 +140,22 @@ class TestLog < Minitest::Test
     end
     worker_count.times { start << :go }
 
-    joined = workers.map { |worker| worker.join(5) }
-    assert joined.all?, "concurrent emits must finish without deadlock"
+    RubikTestStderrSafety.swap(sink) do
+      joined = workers.map { |worker| worker.join(5) }
+      assert joined.all?, "concurrent emits must finish without deadlock"
+    end
     assert_equal worker_count * lines_per_worker * 2, sink.chunks.size
 
     expected = Array.new(worker_count) do |worker|
       Array.new(lines_per_worker) { |i| "[rubik] warn test: t#{worker}-i#{i}" }
     end.flatten
     assert_equal expected.sort, sink.chunks.each_slice(2).map(&:join).sort
-  ensure
-    $stderr = original_stderr
   end
 
   def test_reentrant_emit_completes_without_deadlock
     lines = []
     nested_sink = StringIO.new
     nested = false
-    original_stderr = $stderr
     sink = Object.new
     sink.define_singleton_method(:write) { |_data| nil }
     sink.define_singleton_method(:flush) { nil }
@@ -167,17 +164,14 @@ class TestLog < Minitest::Test
       next if nested
 
       nested = true
-      $stderr = nested_sink
-      Rubik::Log.warn(:test, "nested")
+      RubikTestStderrSafety.swap(nested_sink) { Rubik::Log.warn(:test, "nested") }
     end
-    $stderr = sink
-
-    Timeout.timeout(3) { Rubik::Log.warn(:test, "outer") }
+    RubikTestStderrSafety.swap(sink) do
+      Timeout.timeout(3) { Rubik::Log.warn(:test, "outer") }
+    end
 
     assert_equal ["[rubik] warn test: outer"], lines
     assert_equal "[rubik] warn test: nested\n", nested_sink.string
-  ensure
-    $stderr = original_stderr
   end
 
   # Issue #1368: a leaked emitting thread must survive another thread swapping
@@ -185,7 +179,6 @@ class TestLog < Minitest::Test
   # prevents the write-vs-close overlap that segfaults inside MRI's IO write
   # path on Windows (not rescuable as a Ruby exception).
   def test_emit_survives_stderr_swap_and_close_under_concurrency
-    original_stderr = $stderr
     stop = Queue.new
     emitted = 0
     worker = Thread.new do
@@ -203,15 +196,17 @@ class TestLog < Minitest::Test
     drain = Thread.new { reader.read until reader.eof? }
     previous = pipe_writer
     last_capture = nil
-    20.times do
-      capture = StringIO.new
-      Rubik::Log::EMIT_MONITOR.synchronize do
-        $stderr = capture
-        previous.close unless previous.closed?
+    RubikTestStderrSafety.swap(pipe_writer) do
+      20.times do
+        capture = RubikTestStderrSafety.wrap(StringIO.new)
+        Rubik::Log::EMIT_MONITOR.synchronize do
+          $stderr = capture
+          previous.close unless previous.closed?
+        end
+        previous = capture
+        last_capture = capture
+        Thread.pass
       end
-      previous = capture
-      last_capture = capture
-      Thread.pass
     end
 
     stop << :done
@@ -220,10 +215,51 @@ class TestLog < Minitest::Test
     assert last_capture.string.lines.all? { |line| line.start_with?("[rubik] warn test: race-") && line.end_with?("\n") },
            "lines reaching the final capture must be intact"
   ensure
-    Rubik::Log::EMIT_MONITOR.synchronize { $stderr = original_stderr }
     previous&.close unless previous&.closed?
     pipe_writer.close unless pipe_writer.closed?
     drain&.join(2)
     reader.close unless reader.closed?
+  end
+
+  # Issue #1368: $stderr is process-global, so a leaked thread's Log.warn can
+  # hit a capture sink owned by a later test after that test has restored
+  # $stderr and dropped its reference. Guarded swaps keep writes, restores,
+  # and GC from overlapping on the same sink.
+  def test_leaked_emitter_survives_repeated_captures_and_gc
+    stop = Queue.new
+    emitted = 0
+    worker = Thread.new do
+      loop do
+        break unless stop.empty?
+
+        Rubik::Log.warn(:test, "leaked-#{emitted += 1}")
+        Thread.pass
+      end
+    end
+
+    final_capture = nil
+    30.times do
+      RubikTestStderrSafety.swap(StringIO.new) do |sink|
+        $stderr.puts "direct-#{sink.object_id}" # rubocop:disable Style/StderrPuts
+        final_capture = sink
+      end
+      GC.start
+    end
+
+    stop << :done
+    assert worker.join(5), "leaked emitter must finish without deadlock"
+    assert_operator emitted, :>, 0
+    assert(final_capture.string.lines.all? do |line|
+      line.end_with?("\n") && (line.start_with?("[rubik] warn test: leaked-") || line.start_with?("direct-"))
+    end, "lines reaching capture sinks must stay intact")
+  end
+
+  def test_stable_stderr_uses_a_private_handle
+    refute_same Rubik::Log::DEFAULT_STDERR, Rubik::Log::STABLE_STDERR
+    assert Rubik::Log::STABLE_STDERR.sync
+    return if Rubik::Log::STABLE_STDERR.equal?(Rubik::Log::DEFAULT_STDERR)
+
+    refute_equal Rubik::Log::DEFAULT_STDERR.fileno, Rubik::Log::STABLE_STDERR.fileno,
+                 "STABLE_STDERR must not alias fd 2, which callers can reopen or close"
   end
 end

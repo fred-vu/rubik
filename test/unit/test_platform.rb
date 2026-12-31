@@ -401,16 +401,12 @@ class TestPlatform < Minitest::Test
 
     # With RUBIK_DEBUG set, emits to $stderr
     ENV["RUBIK_DEBUG"] = "1"
-    begin
-      captured = nil
-      old_stderr = $stderr
-      $stderr = StringIO.new
+    captured = nil
+    RubikTestStderrSafety.swap(StringIO.new) do |sink|
       Rubik::Platform.debug_warn("test warning")
-      captured = $stderr.string
-    ensure
-      $stderr = old_stderr
-      ENV.delete("RUBIK_DEBUG")
+      captured = sink.string
     end
+    ENV.delete("RUBIK_DEBUG")
 
     assert_includes captured, "[WARN] test warning"
   end
@@ -422,16 +418,12 @@ class TestPlatform < Minitest::Test
     $VERBOSE = nil
     ENV["RUBIK_DEBUG"] = "1"
     captured = nil
-    old_stderr = $stderr
-    begin
-      $stderr = StringIO.new
+    RubikTestStderrSafety.swap(StringIO.new) do |sink|
       Rubik::Platform.debug_warn("verbose-nil warning")
-      captured = $stderr.string
-    ensure
-      $stderr = old_stderr
-      ENV.delete("RUBIK_DEBUG")
-      $VERBOSE = old_verbose
+      captured = sink.string
     end
+    ENV.delete("RUBIK_DEBUG")
+    $VERBOSE = old_verbose
 
     assert_includes captured, "[WARN] verbose-nil warning"
   end

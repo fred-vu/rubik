@@ -130,13 +130,9 @@ class TestConnectPromptUI < Minitest::Test
     ENV["RUBIK_LOG_LEVEL"] = "warn"
     ui = Rubik::Connect::PromptUI.new(input: StringIO.new, output: StringIO.new, prompt: ExplodingPrompt.new)
 
-    captured = StringIO.new
-    original_stderr = $stderr
-    $stderr = captured
-    begin
-      result = ui.select("Pick:", ["a"])
-    ensure
-      $stderr = original_stderr
+    captured = RubikTestStderrSafety.wrap(StringIO.new)
+    result = RubikTestStderrSafety.swap(captured) do
+      ui.select("Pick:", ["a"])
     end
 
     assert_equal :cancelled, result

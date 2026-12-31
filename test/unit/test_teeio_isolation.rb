@@ -12,10 +12,12 @@ class TestTeeioIsolation < Minitest::Test
   end
 
   def capture_stderr
-    captured = StringIO.new
-    $stderr = captured
-    yield
-    captured.string
+    result = nil
+    RubikTestStderrSafety.swap(StringIO.new) do |sink|
+      yield
+      result = sink.string
+    end
+    result
   end
 
   # A user-stream stand-in whose every write path raises.

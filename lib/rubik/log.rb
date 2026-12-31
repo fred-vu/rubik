@@ -28,14 +28,15 @@ module Rubik
     # hold EMIT_MONITOR. A write to that shared IO object can race with a
     # concurrent close/reopen from another thread and segfault inside MRI's
     # rb_io_write/memcpy on Windows (issue #1368) — a C-level fault that
-    # emit's StandardError rescue cannot catch. Capture a private, never-
-    # autoclosing IO on fd 2 at load: its rb_io_t is reachable only through
-    # EMIT_MONITOR, so no foreign thread can mutate or free its write buffer.
+    # emit's StandardError rescue cannot catch. Dup the load-time $stderr into
+    # a private fd + OS handle at load: unlike IO.for_fd(fileno), a dup does
+    # not alias fd 2, so closing/reopening the global $stderr cannot free or
+    # invalidate the underlying handle while emit writes to it.
     # Swapped $stderr targets (test capture sinks) are written under the same
     # monitor so callers that swap/close them can synchronize with emit.
     DEFAULT_STDERR = $stderr
     STABLE_STDERR = begin
-      io = IO.for_fd(DEFAULT_STDERR.fileno, "w", autoclose: false)
+      io = DEFAULT_STDERR.dup
       io.sync = true
       io
     rescue StandardError

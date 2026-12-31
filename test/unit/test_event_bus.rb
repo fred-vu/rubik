@@ -82,30 +82,23 @@ end
 # time (consistency sweep 2026-11-15).
 class TestEventBusDefaultLoggerForwarding < Minitest::Test
   def test_default_logger_is_a_rubik_log_forwarder_that_emits
-    capture = StringIO.new
     forwarder = nil
-    begin
-      orig_stderr = $stderr
-      $stderr = capture
+    captured = nil
+    RubikTestStderrSafety.swap(StringIO.new) do |capture|
       forwarder = Rubik::Log.forwarder(:event_bus)
       forwarder.warn("probe message")
-    ensure
-      $stderr = orig_stderr
+      captured = capture.string
     end
 
     assert_kind_of Rubik::Log::Forwarder, forwarder
-    assert_includes capture.string, "[rubik] warn event_bus: probe message"
+    assert_includes captured, "[rubik] warn event_bus: probe message"
   end
 
   def test_forwarder_respects_rubik_log_level
     forwarder = Rubik::Log.forwarder(:event_bus)
     capture = StringIO.new
-    begin
-      orig_stderr = $stderr
-      $stderr = capture
+    RubikTestStderrSafety.swap(capture) do
       forwarder.debug("should be filtered at default warn level")
-    ensure
-      $stderr = orig_stderr
     end
     assert_empty capture.string, "debug must be filtered by the default RUBIK_LOG_LEVEL=warn"
   end

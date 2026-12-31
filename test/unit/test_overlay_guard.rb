@@ -43,12 +43,12 @@ class TestOverlayGuard < Minitest::Test
   end
 
   def capture_stderr
-    original = $stderr
-    $stderr = StringIO.new
-    yield
-    $stderr.string
-  ensure
-    $stderr = original
+    result = nil
+    RubikTestStderrSafety.swap(StringIO.new) do |sink|
+      yield
+      result = sink.string
+    end
+    result
   end
 
   # ── ensure_valid_overlay_dir! ──

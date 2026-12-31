@@ -67,19 +67,85 @@ assert_supported_minitest!
 require "minitest/autorun"
 require "rubik"
 
-# Issue #1368: Minitest's capture_io swaps $stderr without holding
-# Rubik::Log::EMIT_MONITOR. A leaked thread inside Log.emit can therefore be
-# writing to (or, for a closing capture sink, closing) the same IO object
-# while capture_io swaps/restores it — on Windows/Ruby 4.0 that write-vs-close
-# race segfaults inside rb_io_write/memcpy, which Ruby cannot rescue. Serialize
-# only the SWAP and RESTORE against emit (never the yielded block: async boot
-# tests join a thread that emits logs while capture_io is active, so holding
-# the monitor across the block would deadlock).
+# Issue #1368: $stderr is process-global, so a capture sink installed by one
+# thread is visible to every other thread — including leaked threads still
+# running a test body and calling Rubik::Log.warn. A write to a capture sink
+# racing with its restore/close/GC segfaults inside MRI's rb_io_puts/memcpy on
+# Windows/Ruby 4.0 (a C-level fault Ruby cannot rescue). Serialize every
+# capture-sink write, swap, and close against Rubik::Log::EMIT_MONITOR, and keep
+# strong references to all sinks for the whole suite so a leaked thread holding
+# a stale $stderr never writes to a freed object.
+module RubikTestStderrSafety
+  # Append-only registry of strong refs: a leaked thread may still write to a
+  # capture sink whose owning test has ended, so it must stay alive for the run.
+  SINKS = [] # rubocop:disable Style/MutableConstant
+  SINK_LOCK = Mutex.new
+
+  class GuardedSink
+    def initialize(io)
+      @io = io
+    end
+
+    def puts(*)
+      Rubik::Log::EMIT_MONITOR.synchronize { @io.puts(*) }
+    end
+
+    def write(*)
+      Rubik::Log::EMIT_MONITOR.synchronize { @io.write(*) }
+    end
+
+    def print(*)
+      Rubik::Log::EMIT_MONITOR.synchronize { @io.print(*) }
+    end
+
+    def flush
+      Rubik::Log::EMIT_MONITOR.synchronize { @io.flush }
+    end
+
+    def string
+      Rubik::Log::EMIT_MONITOR.synchronize { @io.string }
+    end
+
+    def close
+      Rubik::Log::EMIT_MONITOR.synchronize { @io.close }
+    end
+
+    def closed?
+      Rubik::Log::EMIT_MONITOR.synchronize { @io.closed? }
+    end
+
+    def method_missing(name, ...)
+      Rubik::Log::EMIT_MONITOR.synchronize { @io.public_send(name, ...) }
+    end
+
+    def respond_to_missing?(name, include_private = false)
+      @io.respond_to?(name, include_private) || super
+    end
+  end
+
+  def self.wrap(io)
+    return io if io.nil? || io.is_a?(GuardedSink) || io.equal?(Rubik::Log::DEFAULT_STDERR)
+
+    sink = GuardedSink.new(io)
+    SINK_LOCK.synchronize { SINKS << sink }
+    sink
+  end
+
+  def self.swap(sink)
+    guarded = wrap(sink)
+    original = $stderr
+    Rubik::Log::EMIT_MONITOR.synchronize { $stderr = guarded }
+    yield guarded
+  ensure
+    Rubik::Log::EMIT_MONITOR.synchronize { $stderr = original }
+  end
+end
+
 module RubikTestStderrSwapSafety
   def capture_io
     _synchronize do
-      captured_stdout = StringIO.new
-      captured_stderr = StringIO.new
+      captured_stdout = RubikTestStderrSafety.wrap(StringIO.new)
+      captured_stderr = RubikTestStderrSafety.wrap(StringIO.new)
       orig_stdout = $stdout
       orig_stderr = $stderr
       Rubik::Log::EMIT_MONITOR.synchronize do

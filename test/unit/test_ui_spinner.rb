@@ -121,10 +121,8 @@ class TestUISpinner < Minitest::Test
     io = broken_later.new
     spinner = Rubik::UI::Spinner.new(io, theme)
 
-    captured_stderr = StringIO.new
-    original_stderr = $stderr
-    $stderr = captured_stderr
-    begin
+    captured_stderr = RubikTestStderrSafety.wrap(StringIO.new)
+    RubikTestStderrSafety.swap(captured_stderr) do
       spinner.start(step: 1, max_steps: 5)
       assert spinner.spinning?
 
@@ -135,7 +133,6 @@ class TestUISpinner < Minitest::Test
       assert_includes captured_stderr.string, "spinner tick failed:",
                       "tick failure must be reported to stderr, never silently swallowed"
     ensure
-      $stderr = original_stderr
       begin
         spinner.stop
       rescue StandardError

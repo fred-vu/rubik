@@ -306,15 +306,12 @@ class TestSecurityGuardSynthesis < Minitest::Test
     duck = Object.new
     duck.define_singleton_method(:verify_command_safety!) { |*| true }
 
-    old_stderr = $stderr
     broken = Object.new
     def broken.write(*) = raise Errno::EBADF
     def broken.puts(*) = raise Errno::EBADF
-    $stderr = broken
-    begin
+    result = nil
+    RubikTestStderrSafety.swap(broken) do
       result = Rubik::Security::Guard.run_synthesis_gate(duck, "->(args) { system('rm -rf /') }")
-    ensure
-      $stderr = old_stderr
     end
 
     assert_equal true, result
