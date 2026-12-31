@@ -149,6 +149,22 @@ class TestConcurrency < Minitest::Test
     assert_equal [], Rubik::Concurrency.map([]) { |i| i }
   end
 
+  # Issue #1368: cap fan-out failure warns so a mass failure cannot flood the
+  # log, while still reporting the total and raising the lowest-index error.
+  def test_map_caps_failure_warns_and_reports_the_total
+    _out, err = capture_io do
+      error = assert_raises RuntimeError do
+        Rubik::Concurrency.map(50.times.to_a) { |i| raise "boom-#{i}" if i < 50 }
+      end
+      assert_equal "boom-0", error.message
+    end
+
+    lines = err.lines.select { |line| line.include?("fan-out") }
+    assert_equal Rubik::Concurrency::MAX_FAILURE_WARNS + 1, lines.size,
+                 "expected #{Rubik::Concurrency::MAX_FAILURE_WARNS} individual warns plus one summary"
+    assert_match(/fan-out: 50 items failed/, lines.last)
+  end
+
   # Issue #620: reject! compacts the heap without re-heapifying. A stale ROOT
   # must not leave a non-minimal entry at @heap[0] gating idle-draining.
   def test_pruning_a_stale_root_keeps_the_heap_minimal_and_fires_on_time

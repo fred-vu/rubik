@@ -32,6 +32,8 @@ module Rubik
   # test/unit/test_concurrency_adoption_guard.rb so production adoption cannot
   # silently drop to zero without an explicit decision.
   module Concurrency
+    MAX_FAILURE_WARNS = 10
+
     module_function
 
     # Runs the block on the current OS thread with a fiber scheduler
@@ -99,10 +101,16 @@ module Rubik
       end
 
       failures = slots.filter_map.with_index { |slot, i| [i, slot[:error]] if slot && !slot[:ok] }
-      failures.each do |(index, error)|
-        Rubik::Log.warn(:concurrency, "fan-out item #{index} failed: #{error.class}: #{error.message}")
+      if failures.any?
+        # Cap per-item warns: a 1000-item fan-out with widespread failures
+        # would otherwise emit 1000 log lines and risk C-level write faults
+        # under load (issue #1368). The lowest-input-index error still raises.
+        failures.first(MAX_FAILURE_WARNS).each do |(index, error)|
+          Rubik::Log.warn(:concurrency, "fan-out item #{index} failed: #{error.class}: #{error.message}")
+        end
+        Rubik::Log.warn(:concurrency, "fan-out: #{failures.size} items failed (first #{MAX_FAILURE_WARNS} shown)") if failures.size > MAX_FAILURE_WARNS
+        raise failures.first[1]
       end
-      raise failures.first[1] if failures.any?
 
       slots.map { |slot| slot[:value] }
     end

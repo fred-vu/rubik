@@ -107,7 +107,11 @@ class TestToolTimeoutReaper < Minitest::Test
 
     assert_raises(BUDGET_EXCEEDED) do
       TOOL_TIMEOUT.call(nil, config: config, canonical_name: "spawning_tool") do
-        pid = Process.spawn(RbConfig.ruby, "-e", "sleep 30", pgroup: true)
+        # Windows Process.spawn has no POSIX process groups; kill_tree uses
+        # taskkill /T there, so pgroup is POSIX-only (issue #1368).
+        spawn_opts = {}
+        spawn_opts[:pgroup] = true unless Rubik::Platform.windows?
+        pid = Process.spawn(RbConfig.ruby, "-e", "sleep 30", **spawn_opts)
         pid_queue << pid
         begin
           Process.wait(pid)

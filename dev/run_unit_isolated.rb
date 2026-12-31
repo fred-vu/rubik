@@ -33,7 +33,7 @@ end
 workers = Integer(ENV.fetch("RUBIK_TEST_WORKERS", "4"), 10)
 abort "RUBIK_TEST_WORKERS must be >= 1" if workers < 1
 
-summary_pattern = /(\d+) runs, (\d+) assertions, (\d+) failures, (\d+) errors, (\d+) skips/
+summary_pattern = /(\d+) runs, (\d+) assertions, (\d+) failures, (\d+) errors, (\d+) skips/n
 totals = [0, 0, 0, 0, 0]
 failures = []
 queue = Queue.new
@@ -51,12 +51,32 @@ runner = lambda do
       "RUBYOPT" => "-rbundler/setup #{ENV.fetch('RUBYOPT', nil)}".strip
     }
     env["RUBIK_TEST_SUITE"] = ENV["RUBIK_TEST_SUITE"] if ENV["RUBIK_TEST_SUITE"]
-    output, status = Open3.capture2e(env, RbConfig.ruby, "-Ilib", "-Itest", file)
-    $stdout.write("=== #{file} (exit #{status.exitstatus || status.termsig}) ===\n#{output}")
+    begin
+      output, status = Open3.capture2e(env, RbConfig.ruby, "-Ilib", "-Itest", file)
+    rescue StandardError => e
+      failures << "#{file}: runner failed (#{e.class}: #{e.message})"
+      next
+    end
+    exit_label = status.exitstatus || status.termsig
+    # Child output may contain arbitrary bytes (including invalid UTF-8 from
+    # test fixtures); echo and match the summary in binary so a stray byte can
+    # never crash the harness regardless of stdout encoding (issue #1368).
+    binary_output = output.b
+    $stdout.write("=== #{file} (exit #{exit_label}) ===\n#{binary_output}")
     $stdout.flush
 
-    summary_pattern.match(output.rpartition("Finished in ").last)&.captures&.each_with_index { |value, i| totals[i] += value.to_i }
-    failures << "#{file}: exit #{status.exitstatus || status.termsig}" unless status.success?
+    summary = begin
+      summary_pattern.match(binary_output.rpartition("Finished in ").last)&.captures
+    rescue StandardError => e
+      failures << "#{file}: summary extraction failed (#{e.class}: #{e.message})"
+      nil
+    end
+    if summary
+      summary.each_with_index { |value, i| totals[i] += value.to_i }
+    elsif status.success?
+      failures << "#{file}: no Minitest summary line (exit #{exit_label})"
+    end
+    failures << "#{file}: exit #{exit_label}" unless status.success?
   end
 end
 
