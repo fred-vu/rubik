@@ -180,16 +180,35 @@ jobs:
       # dev/slow_unit_files.rb that test:fast excludes. Each step reports
       # coverage under its own simplecov command name so the final artifact
       # merges all three suites instead of only the last.
+      # Windows/Ruby 4.0.10 segfaults inside memcpy from
+      # rb_str_no_gvl_safe_acquire when hundreds of unit files share one heap
+      # (issue #1368); one process per file keeps the per-process heap below
+      # the corruption threshold. Other platforms keep the shared-process
+      # runners for boot-cost efficiency.
       - name: Fast unit suite
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-        run: bundle exec rake test:parallel:fast[2] 2>&1 | tee ci-results/fast.log
+        run: |
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            bundle exec ruby dev/run_unit_isolated.rb 2>&1 | tee ci-results/fast.log
+          else
+            bundle exec rake test:parallel:fast[2] 2>&1 | tee ci-results/fast.log
+          fi
         env:
           RUBIK_COVERAGE_SUITE: fast
+          RUBIK_TEST_SUITE: fast
+          RUBIK_TEST_WORKERS: 4
       - name: Slow unit suite
         if: ${{ matrix.tier == 'full' && !cancelled() && steps.dependencies.outcome == 'success' }}
-        run: bundle exec rake test:slow 2>&1 | tee ci-results/slow.log
+        run: |
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            bundle exec ruby dev/run_unit_isolated.rb 2>&1 | tee ci-results/slow.log
+          else
+            bundle exec rake test:slow 2>&1 | tee ci-results/slow.log
+          fi
         env:
           RUBIK_COVERAGE_SUITE: slow
+          RUBIK_TEST_SUITE: slow
+          RUBIK_TEST_WORKERS: 4
       - name: Integration suite
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: bundle exec rake test:integration 2>&1 | tee ci-results/integration.log
