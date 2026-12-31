@@ -103,7 +103,12 @@ class TestConcurrencyCapacity < Minitest::Test
     latencies = []
 
     t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    results = Rubik::Concurrency.map(100.times.to_a) do
+    # Windows IO.select FD_SETSIZE=64 caps concurrent watchers at 63
+    # (EventLoop::WINDOWS_IO_WAITER_LIMIT), so 100 uncapped fibers trip
+    # IoWaiterLimitError and its failure-warn loop (issue #1368). A
+    # 32-wide pool still runs all 100 requests through the same assertions.
+    concurrency = Gem.win_platform? ? 32 : nil
+    results = Rubik::Concurrency.map(100.times.to_a, concurrency: concurrency) do
       req_t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       body = Net::HTTP.start("127.0.0.1", port, open_timeout: 2, read_timeout: 2,
                                                 write_timeout: 2, max_retries: 0) { |http| http.get("/").body }
