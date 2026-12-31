@@ -6,6 +6,51 @@ commits, 2026-08-23 → 2026-10-09, see `git log`).
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.28.0] - 2026-12-31
+
+Runtime diagnostics for cycle paths, coeffects, and entrypoint byte ceilings,
+plugin hot-reload adoption of `swap_component` with targeted gem reloading, and
+a broad resource-bounding and Windows CI stability wave.
+
+### Added
+
+- **Runtime diagnostics and contract checks:** `FiberOrdering` diagnostics
+  surface an example cycle edge chain, `register_fiber` wake-up semantics are
+  pinned, a static `Coeffects` catalog contract test guards canonical keys, and
+  `max_bytes` ceilings are enforced on lightweight entrypoints (#1346, #1348,
+  #1349, #1350).
+- **Plugin reload and service table:** plugin reloads adopt
+  `Runtime::Manager#swap_component`, `GemReloader` performs targeted
+  `$LOADED_FEATURES` eviction for modified gem sources, and the synced
+  `ServiceCatalog` injection-path table is documented in the architecture guide
+  (#1347, #1351, #1352).
+- **`SUBAGENT_AUTO_APPLIED` event:** non-waking `Rubik::Events` notification
+  emitted on mid-run auto-apply flushes (#1339).
+
+### Fixed
+
+- **Bounded resources and lifecycle:** tool workers are bounded with a finite
+  grace period and `ctx.on_dispose` cleanup (#1353); REPL caps `Reline::HISTORY`
+  and `@subagent_notices`, escalates stuck AST indexer threads, bounds and
+  deduplicates `PathRequestLog`, and rolls back `Pruner::Service.bind` on
+  activation failure (#1354–#1358); LSP `Transport#shutdown` steps are isolated
+  so `kill_tree` always runs, `DocumentStore` tombstones are capped, and a
+  bounded `StdioReaper` services MCP stdio shutdown (#1359, #1360, #1362);
+  event-loop dead fiber keys are pruned with drain deadlines, the
+  `ProcessWaiter` thread pool and Windows `IO.select` waiters are bounded
+  (#1340–#1342, #1357).
+- **Config and subagent isolation:** `Config` accessors return deep-dup copies,
+  layers receive their own dup on set, event listeners are isolated, and
+  defaults are deep-frozen (#1365); subagent supervisor teardown isolates each
+  kill/shutdown target so one failure cannot abort the chain (#1363); shell stop
+  holds one monitor for atomic teardown and `Loop` reads live shell services.
+- **Windows CI stability and logging:** `Log.emit` serializes writes through a
+  monitor and uses a private dup'd stderr handle, test capture sinks are
+  monitor-guarded, leaked dispatcher threads are disposed with thread-count
+  reporting (#1369), Windows unit files run isolated per process, fan-out
+  failure warns are capped, and Windows capacity tests are bounded under the
+  `FD_SETSIZE` waiter limit (#1368).
+
 ## [0.27.0] - 2026-12-30
 
 A configurable context pruner with undo and safety guardrails, grammar cache
@@ -3004,7 +3049,8 @@ installation section.
 - Context: serialized index mutations, snapshot-outside-lock reconcile,
   streaming-first truncation.
 
-[Unreleased]: https://github.com/ozgurulukir/rubik/compare/v0.27.0...HEAD
+[Unreleased]: https://github.com/ozgurulukir/rubik/compare/v0.28.0...HEAD
+[0.28.0]: https://github.com/ozgurulukir/rubik/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/ozgurulukir/rubik/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/ozgurulukir/rubik/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/ozgurulukir/rubik/compare/v0.24.0...v0.25.0
