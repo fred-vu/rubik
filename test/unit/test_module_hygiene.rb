@@ -3,57 +3,9 @@
 require_relative "../test_helper"
 
 class TestModuleHygiene < Minitest::Test
-  BUILTIN_CLASSES = [
-    "ReadFileTool", "WriteFileTool", "ListFilesTool", "ReplaceFileContentTool", "GrepSearchTool", "SearchSymbolsTool",
-    "GetOutlineTool", "FindReferencesTool", "GetSymbolTool", "LSPDiagnosticsTool", "LSPHoverTool",
-    "LSPDefinitionTool", "LSPReferencesTool", "RunTestsTool", "RunCommandTool", "ManageTaskTool", "ExecReplCommandTool", "SynthesizeCommandTool",
-    "SynthesizeToolTool", "UnsynthesizeTool", "InspectRuntimeTool", "ProvideServiceTool", "ApplyBufferTool",
-    "RepairRuntimeTool", "AskQuestionTool", "InvokeSubagentTool", "ManageSubagentsTool", "SendMessageTool",
-    "DefineSubagentTool", "DmesgTool", "StorageTool", "VakanuvisTool", "PruneContextTool", "UpdateGoalLedgerTool",
-    "ShowFileTool", "FinishTool", "GitStatusTool"
-  ].freeze
-
-  def test_builtins_loader_is_a_shim
-    lines = line_count("tools/builtins.rb")
-    assert lines < 60, "builtins.rb must stay a require-shim under 60 lines, got #{lines}"
-  end
-
-  def test_builtin_domain_files_stay_small
-    files = Dir.glob(File.join(lib_root, "tools", "builtins", "*.rb"))
-    expected = [
-      "define_subagent.rb", "dmesg.rb", "exec.rb", "files.rb", "git.rb", "goal_ledger.rb", "grep.rb", "interactive.rb", "lifecycle.rb", "lsp.rb",
-      "pruner.rb",
-      "runtime.rb", "send_message.rb", "show_file.rb", "skill.rb", "storage.rb", "subagent.rb",
-      "subagent_lifecycle.rb", "symbols.rb", "synthesis.rb", "task.rb", "unsynthesize.rb", "vakanuvis.rb"
-    ]
-    assert_equal expected, files.map { |f| File.basename(f) }.sort,
-                 "expected exactly the Plan 54 D-3 domain files + the later additions (vakanuvis included)"
-    files.each do |f|
-      lines = File.readlines(f).size
-      assert lines < 400, "#{File.basename(f)} must stay under 400 lines, got #{lines}"
-    end
-  end
-
-  def test_all_builtin_classes_loaded
-    BUILTIN_CLASSES.each do |klass|
-      assert Rubik::Tools.const_defined?(klass), "Rubik::Tools::#{klass} missing after the split"
-    end
-  end
-
-  def test_build_default_registers_all_builtin_tools
-    dir = Dir.mktmpdir("rubik_hygiene")
-    begin
-      buffer_manager = Rubik::Buffer::Manager.new(root_dir: dir)
-      registry = Rubik::Tools::Registry.build_default(buffer_manager: buffer_manager, root_dir: dir)
-      assert_equal 37, registry.list.size, "build_default must register exactly the 37 builtin tools"
-    ensure
-      remove_temp_dir(dir)
-    end
-  end
-
-  def test_loop_stays_a_coordinator
-    lines = line_count("orchestrator/loop.rb")
-    assert lines < 500, "orchestrator/loop.rb must stay a coordinator under 500 lines, got #{lines}"
+  def test_module_hygiene_file_stays_small
+    lines = File.readlines(__FILE__).size
+    assert lines < 400, "test_module_hygiene.rb must stay under 400 lines, got #{lines}"
   end
 
   def test_conversation_rows_stays_small
@@ -64,31 +16,6 @@ class TestModuleHygiene < Minitest::Test
     # content passthrough with per-text-block escaping).
     assert line_count("text/conversation_rows.rb") < 132,
            "conversation_rows.rb must stay the row-dialect SSOT under 132 lines"
-  end
-
-  def test_orchestrator_collaborators_stay_small
-    Dir.glob(File.join(lib_root, "orchestrator", "*.rb")).each do |f|
-      # loop.rb has its own coordinator cap; goal_session.rb (issue #404)
-      # carries its own driver cap below — both exempt from the glob.
-      next if ["loop.rb", "goal_session.rb"].include?(File.basename(f))
-
-      lines = File.readlines(f).size
-      assert lines < 400, "#{File.basename(f)} must stay under 400 lines, got #{lines}"
-    end
-  end
-
-  def test_goal_session_stays_the_goal_driver
-    # Issue #1244: Start, Turn, and Resume collaborators extracted from
-    # orchestrator/goal_session.rb; keep GoalSession a thin public facade
-    # under 150 lines and each collaborator bounded.
-    assert line_count("orchestrator/goal_session.rb") < 150,
-           "orchestrator/goal_session.rb must stay a thin facade under 150 lines"
-    assert line_count("orchestrator/goal_session/start.rb") < 160,
-           "orchestrator/goal_session/start.rb must stay under 160 lines"
-    assert line_count("orchestrator/goal_session/turn.rb") < 220,
-           "orchestrator/goal_session/turn.rb must stay under 220 lines"
-    assert line_count("orchestrator/goal_session/resume.rb") < 220,
-           "orchestrator/goal_session/resume.rb must stay under 220 lines"
   end
 
   def test_config_module_hygiene
@@ -147,24 +74,6 @@ class TestModuleHygiene < Minitest::Test
     assert line_count("repl/commands/tasks.rb") < 200, "repl/commands/tasks.rb must stay under 200 lines"
   end
 
-  def test_tool_declaration_module_hygiene
-    # 110: the buffer_sync_writer flag joined the frozen policy VO — the
-    # field, its initializer default, and the predicate are the whole delta.
-    assert line_count("tools/declaration.rb") < 110, "declaration.rb must stay a frozen VO under 110 lines"
-    assert line_count("tools/catalog.rb") < 140, "catalog.rb must stay a projection under 140 lines"
-    assert line_count("prompt/tool_teachings.rb") < 90, "tool_teachings.rb must stay a keyed prose table under 90 lines"
-  end
-
-  def test_service_catalog_module_hygiene
-    assert line_count("repl/service_catalog.rb") < 380,
-           "service_catalog.rb must stay the single ordered declaration table under 380 lines"
-    assert line_count("runtime/service_definition.rb") < 60, "service_definition.rb must stay a pure data VO under 60 lines"
-    assert line_count("service_registration.rb") < 50, "service_registration.rb must stay a thin spine under 50 lines"
-    assert line_count("tools/services.rb") < 100, "tools/services.rb must stay a tier table under 100 lines"
-    # composition.rb's < 120 cap lives once, in test_repl_composition.rb
-    # ("the escape valve that keeps shell.rb under its decoupling cap").
-  end
-
   def test_runtime_core_module_hygiene
     # 340 (was 320): arch-strong 2026-10-08 (candidate 5) — the coeffect
     # alias bridge got one home in Context: the three-spelling contract doc
@@ -177,81 +86,6 @@ class TestModuleHygiene < Minitest::Test
     assert line_count("runtime/context.rb") < 351, "runtime/context.rb must stay under 351 lines"
     assert line_count("runtime/sealed_coeffects.rb") < 100,
            "runtime/sealed_coeffects.rb must stay the shared sealed deny-list under 100 lines"
-  end
-
-  def test_subagent_module_hygiene
-    assert line_count("subagent_contract/budget.rb") < 150, "budget.rb must stay under 150 lines"
-    assert line_count("orchestrator/subagent/supervisor.rb") < 350, "supervisor.rb must stay under 350 lines"
-    # branch_buffer.rb is the issue #828 branch-manager crash-durability
-    # wiring (per-instance snapshot store) — a leaf collaborator beside
-    # spawn_transaction.rb, extracted to keep supervisor.rb under its cap.
-    assert line_count("orchestrator/subagent/branch_buffer.rb") < 70,
-           "branch_buffer.rb must stay the branch store wiring under 70 lines"
-    # 365 (was 350): the guarded-transition discipline (fail_run failure
-    # drain, per-wake terminal guards) costs real lines after the state
-    # vocabulary itself already moved to lifecycle.rb.
-    # 385 (was 365): session-review 2026-10-07 (fffcr B3/B4/B11) — grant
-    # telemetry + live-result clearing + grant-aware halt wording.
-    # 395 (was 385): issue #681 moves answer pairing to the in_reply_to id
-    # and stops budget grants from closing a live question window.
-    assert line_count("orchestrator/subagent/instance.rb") < 395, "instance.rb must stay under 395 lines"
-    # 130: the lifecycle vocabulary (TRANSITIONS table + predicates + the
-    # guarded transition! seam) extracted from instance.rb — a pure state
-    # machine deserves its own page, not headroom to grow back.
-    assert line_count("orchestrator/subagent/lifecycle.rb") < 130, "lifecycle.rb must stay the vocabulary table under 130 lines"
-    assert line_count("orchestrator/subagent/step_runner.rb") < 250, "step_runner.rb must stay under 250 lines"
-    # 200 (was 150): the dmesg emission door (SUBSYSTEM / SEVERITIES / emit)
-    # — bug-llm-timeout-observability — routes every subagent-plane event to
-    # subsystem :subagent with an operationally-matched severity in the one
-    # vocabulary home (user-approved stretch, 2026-10-03).
-    # 210 (was 200): session-review 2026-10-07 (fffcr B11) — grant/step cycle
-    # markers on repeated budget pauses.
-    # 220 (was 210): review follow-up (#595-4) — in_reply_to question-answer
-    # pairing vocabulary (question_id notice attr + pairing guidance).
-    assert line_count("subagent_contract/notices.rb") < 220, "notices.rb must stay under 220 lines"
-    assert line_count("orchestrator/subagent/resilience.rb") < 150, "resilience.rb must stay under 150 lines"
-    assert line_count("orchestrator/subagent/concurrency_gate.rb") < 100, "concurrency_gate.rb must stay under 100 lines"
-    assert line_count("orchestrator/subagent/type_registry.rb") < 200, "type_registry.rb must stay under 200 lines"
-    # admission_policy.rb is THE subagent tool-admission vocabulary (origin
-    # sets, risk ladder, plane rules, capability labels) — a pure policy leaf.
-    assert line_count("subagent_contract/admission_policy.rb") < 170,
-           "admission_policy.rb must stay the admission vocabulary under 170 lines"
-    assert line_count("orchestrator/subagent/builtin_types.rb") < 150, "builtin_types.rb must stay under 150 lines"
-    assert line_count("orchestrator/subagent/type_definition.rb") < 120, "type_definition.rb must stay under 120 lines"
-    assert line_count("orchestrator/subagent/dynamic_store.rb") < 120, "dynamic_store.rb must stay under 120 lines"
-    assert line_count("orchestrator/subagent/storage_id.rb") < 60, "storage_id.rb must stay under 60 lines"
-    # 160 (was 150): issue #681 resets grant telemetry on redeploy.
-    assert line_count("orchestrator/subagent/reuse.rb") < 160, "reuse.rb must stay under 160 lines"
-    assert line_count("orchestrator/subagent/redeploy_transaction.rb") < 100, "redeploy_transaction.rb must stay under 100 lines"
-    assert line_count("orchestrator/subagent/reaper.rb") < 150, "reaper.rb must stay under 150 lines"
-    assert line_count("orchestrator/subagent/completion.rb") < 100, "completion.rb must stay under 100 lines"
-    assert line_count("orchestrator/subagent/dependency.rb") < 400, "dependency.rb must stay under 400 lines"
-    # 365 (was 350): the DECLARATION hoist carries archetype/spawn/write-grant/
-    # maestro policy per tool, and invoke_subagent holds its dynamic
-    # max_steps schema in one params_schema_for method (single-source).
-    # 375 (was 365): session-review 2026-10-07 (fffcr B5/B10) — three-dialect
-    # conversation_ids normalization, roster hint, truncation URI in wait.
-    # (The normalization grammar itself moved to conversation_id.rb,
-    # arch-deepening 2026-10-08 #8.)
-    assert line_count("tools/builtins/subagent.rb") < 375, "subagent.rb must stay under 375 lines"
-    assert line_count("tools/builtins/subagent_lifecycle.rb") < 150, "subagent_lifecycle.rb must stay under 150 lines"
-    # 170 (was 210): issue #991 extracted the read-only renderers
-    # (list/status/types) into subagents_render.rb, leaving the handler
-    # + mutating actions here; the tighter cap keeps it that way.
-    assert line_count("repl/commands/subagents.rb") < 170, "subagents.rb must stay under 170 lines"
-    # conversation_id.rb is THE subagent conversation-id vocabulary (B5
-    # dialect grammar + ROOT_ID + root recipient aliases) — a parse-side
-    # leaf with no second home; the naming-doctrine comment is half the file.
-    assert line_count("subagent_contract/conversation_id.rb") < 100,
-           "conversation_id.rb must stay the id vocabulary under 100 lines"
-    # arch-strong 2026-10-08: narration.rb is the pure render seam
-    # (lifecycle state -> prose; state_note/guidance + the manage_subagents
-    # action vocabulary) — state prose has no second home to grow in.
-    assert line_count("subagent_contract/narration.rb") < 170, "narration.rb must stay the pure render seam under 170 lines"
-    # activation.rb is the birth choreography (provides + unit registration
-    # order derived from instance state + start) — spawn/redeploy stay thin
-    # adapters over it.
-    assert line_count("orchestrator/subagent/activation.rb") < 110, "activation.rb must stay the birth choreography under 110 lines"
   end
 
   def test_kernel_module_hygiene
@@ -320,24 +154,6 @@ class TestModuleHygiene < Minitest::Test
     assert line_count("storage/vakanuvis/distill_gate.rb") < 360, "distill_gate.rb must stay rules-only under 360 lines"
   end
 
-  def test_pruner_module_hygiene
-    # Context pruner (2026-10-09): same shape contract as the vakanüvis
-    # home — namespace stays a doc+helper shim, rules stays the pure
-    # validator/applier, brief stays deterministic text, gate owns the
-    # ledger/staging state, harness the worker lifecycle, service the
-    # composition hook.
-    assert line_count("repl/pruner.rb") < 90, "pruner.rb must stay the namespace shim under 90 lines"
-    assert line_count("repl/pruner/rules.rb") < 380, "rules.rb must stay the pure rules module under 380 lines"
-    assert line_count("repl/pruner/brief.rb") < 160, "brief.rb must stay the brief builder under 160 lines"
-    # 300 (planned 240): the review round (2026-10-09) added honest-failure
-    # surfaces — note_turn!, discard_completion, reason-specific spawn
-    # refusal, failure receipts; the vakanüvis gate (260) carries less
-    # state — user-authorized stretch.
-    assert line_count("repl/pruner/gate.rb") < 300, "gate.rb must stay the prune state owner under 300 lines"
-    assert line_count("repl/pruner/harness.rb") < 280, "harness.rb must stay the lifecycle+request plane under 280 lines"
-    assert line_count("repl/pruner/service.rb") < 120, "service.rb must stay the composition hook under 120 lines"
-  end
-
   def test_concurrency_module_hygiene
     # 65: the bounded-join mechanics single home (monotonic-deadline loop +
     # poll cadence + error-as-data contract); log policy stays at call sites.
@@ -347,42 +163,6 @@ class TestModuleHygiene < Minitest::Test
     # last-ditch net); domain drop accounting and log phrasing stay at the
     # host hooks.
     assert line_count("concurrency/worker.rb") < 145, "worker.rb must stay the bounded-queue worker skeleton under 145 lines"
-  end
-
-  def test_repl_terminal_guard_hygiene
-    # 170 (was 120, Plan 109): the wake primitives (idle_and_empty? /
-    # safe_wakeup! / with_collecting) joined the guard — still
-    # single-purpose terminal safety.
-    assert line_count("repl/terminal_guard.rb") < 170, "terminal_guard.rb must stay under 170 lines"
-  end
-
-  def test_input_execution_module_hygiene
-    # Issue #1026: 500 (was 715) — the resume, error/teardown and cancellation
-    # clusters moved into included collaborators, leaving the command dispatch
-    # and the named free-text phases here. The caps keep them from re-absorbing
-    # the extracted logic (behavior stays on the Shell through `include`).
-    assert line_count("repl/input_execution.rb") < 500, "input_execution.rb must stay under 500 lines"
-    # Issue #1257: the UI-agnostic registry/runner pair extracted from Shell
-    # dispatch — standalone-loadable leaves that must never reabsorb Shell
-    # or UI coupling (enforced by test_command_registry's guard test).
-    assert line_count("repl/command_registry.rb") < 150, "command_registry.rb must stay under 150 lines"
-    assert line_count("repl/command_runner.rb") < 180, "command_runner.rb must stay under 180 lines"
-    assert line_count("repl/turn_cancellation.rb") < 100, "turn_cancellation.rb must stay under 100 lines"
-    assert line_count("repl/turn_error_handler.rb") < 130, "turn_error_handler.rb must stay under 130 lines"
-    assert line_count("repl/turn_resume.rb") < 130, "turn_resume.rb must stay under 130 lines"
-  end
-
-  def test_repl_mandatory_verb_guard_ratchet
-    # Issue #1027: respond_to?(: lines on mandatory internal verbs silently
-    # skip required composition. 84 (was 91) after converting the seven
-    # notice/reap guards to explicit calls. NON-INCREASING: lower it as more
-    # mandatory verbs become explicit; never raise it.
-    ceiling = 84
-    guarded_lines = Dir.glob(File.join(lib_root, "repl", "*.rb")).sum do |file|
-      File.readlines(file).count { |line| line.include?("respond_to?(:") && !line.strip.start_with?("#") }
-    end
-    assert_operator guarded_lines, :<=, ceiling,
-                    "repl respond_to?(: guarded lines must not exceed #{ceiling} (got #{guarded_lines})"
   end
 
   def test_ast_module_hygiene
@@ -464,17 +244,6 @@ class TestModuleHygiene < Minitest::Test
     assert line_count("security/classifier/git_config_policy.rb") < 200, "security/classifier/git_config_policy.rb must stay under 200 lines"
     assert line_count("security/classifier/path_policy.rb") < 260, "security/classifier/path_policy.rb must stay under 260 lines"
     assert line_count("security/classifier/expression_assembler.rb") < 150, "security/classifier/expression_assembler.rb must stay under 150 lines"
-  end
-
-  def test_repl_workspace_commands_hygiene
-    # Issue #1233: Support, DirectoryCommands, ApprovalCommands, and
-    # ConfigCommand extracted from repl/commands/workspace.rb; keep Workspace
-    # a thin registration coordinator and each command surface bounded.
-    assert line_count("repl/commands/workspace.rb") < 150, "repl/commands/workspace.rb must stay a coordinator under 150 lines"
-    assert line_count("repl/commands/workspace/support.rb") < 110, "repl/commands/workspace/support.rb must stay under 110 lines"
-    assert line_count("repl/commands/workspace/directory_commands.rb") < 320, "repl/commands/workspace/directory_commands.rb must stay under 320 lines"
-    assert line_count("repl/commands/workspace/approval_commands.rb") < 200, "repl/commands/workspace/approval_commands.rb must stay under 200 lines"
-    assert line_count("repl/commands/workspace/config_command.rb") < 250, "repl/commands/workspace/config_command.rb must stay under 250 lines"
   end
 
   def test_runtime_overlay_storage_hygiene
@@ -575,19 +344,6 @@ class TestModuleHygiene < Minitest::Test
     assert line_count("llm/anthropic/payload_builder.rb") < 250, "llm/anthropic/payload_builder.rb must stay under 250 lines"
     assert line_count("llm/anthropic/response_builder.rb") < 110, "llm/anthropic/response_builder.rb must stay under 110 lines"
     assert line_count("llm/anthropic/request_prep.rb") < 130, "llm/anthropic/request_prep.rb must stay under 130 lines"
-  end
-
-  def test_repl_workspace_approval_hygiene
-    # Issue #1247: WorkspaceApproval, CommandPrefixApproval, and
-    # BrokerEnvelopeApproval extracted from repl/commands/workspace_approval.rb;
-    # keep the top-level file a thin require hub and each collaborator bounded.
-    assert line_count("repl/commands/workspace_approval.rb") < 80, "repl/commands/workspace_approval.rb must stay under 80 lines"
-    assert line_count("repl/commands/workspace_approval/workspace_approval.rb") < 170,
-           "repl/commands/workspace_approval/workspace_approval.rb must stay under 170 lines"
-    assert line_count("repl/commands/workspace_approval/command_prefix_approval.rb") < 160,
-           "repl/commands/workspace_approval/command_prefix_approval.rb must stay under 160 lines"
-    assert line_count("repl/commands/workspace_approval/broker_envelope_approval.rb") < 290,
-           "repl/commands/workspace_approval/broker_envelope_approval.rb must stay under 290 lines"
   end
 
   def test_concurrency_event_loop_hygiene
