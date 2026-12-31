@@ -65,6 +65,8 @@ end
 
 assert_supported_minitest!
 require "minitest/autorun"
+require_relative "support/thread_report"
+require_relative "support/thread_hygiene"
 require "rubik"
 
 # Issue #1368: $stderr is process-global, so a capture sink installed by one

@@ -9,9 +9,16 @@ require "stringio"
 class TestLSPIssue697Hardening < Minitest::Test
   def setup
     @dir = Dir.mktmpdir("rubik_lsp_697")
+    @fake_waiters = []
   end
 
   def teardown
+    # fake_running_client! installs a Thread.new { sleep 30 } waiter; dispose
+    # the unmanaged test threads here instead of letting them outlive the suite.
+    @fake_waiters.each do |waiter|
+      waiter.kill
+      waiter.join(0.5)
+    end
     remove_temp_dir(@dir)
   end
 
@@ -69,7 +76,7 @@ class TestLSPIssue697Hardening < Minitest::Test
   def test_publish_after_did_close_does_not_recreate_diagnostics
     client = Rubik::LSP::Client.new("ruby", root_dir: @dir, server_cmd: "typeprof")
     @client = client
-    fake_running_client!
+    @fake_waiters << fake_running_client!
     path = File.join(@dir, "closed.rb")
     uri = Rubik::Platform.to_file_uri(path)
     File.write(path, "x = 1\n")
@@ -165,7 +172,7 @@ class TestLSPIssue697Hardening < Minitest::Test
   def test_empty_pull_does_not_erase_richer_push_for_same_version
     client = Rubik::LSP::Client.new("ruby", root_dir: @dir, server_cmd: "typeprof")
     @client = client
-    fake_running_client!
+    @fake_waiters << fake_running_client!
     path = File.join(@dir, "doc.rb")
     File.write(path, "x = 1\n")
     uri = Rubik::Platform.to_file_uri(path)
@@ -183,7 +190,7 @@ class TestLSPIssue697Hardening < Minitest::Test
   def test_related_document_report_uses_its_own_version
     client = Rubik::LSP::Client.new("ruby", root_dir: @dir, server_cmd: "typeprof")
     @client = client
-    fake_running_client!
+    @fake_waiters << fake_running_client!
     path = File.join(@dir, "related.rb")
     File.write(path, "y = 2\n")
     assert client.did_open(path, "y = 2\n")
@@ -222,7 +229,7 @@ class TestLSPIssue697Hardening < Minitest::Test
   def test_position_request_converts_character_column_to_utf16_units
     client = Rubik::LSP::Client.new("ruby", root_dir: @dir, server_cmd: "typeprof")
     @client = client
-    fake_running_client!
+    @fake_waiters << fake_running_client!
     path = File.join(@dir, "emoji.rb")
     content = "😀abc\n"
     File.write(path, content)

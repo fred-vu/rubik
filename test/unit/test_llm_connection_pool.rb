@@ -35,6 +35,8 @@ class TestLLMConnectionPool < Minitest::Test
     def initialize
       @server = TCPServer.new("127.0.0.1", 0)
       @accepts = 0
+      @clients = []
+      @client_threads = []
       @thread = Thread.new { run }
     end
 
@@ -44,6 +46,14 @@ class TestLLMConnectionPool < Minitest::Test
       @thread.kill
       @thread.join(0.5)
       @server.close
+      # Closing the listening socket does not close accepted connections, so
+      # per-connection serve_client threads would stay parked in IO#gets.
+      @clients.each do |client|
+        client.close
+      rescue IOError
+        nil
+      end
+      @client_threads.each { |th| th.join(0.5) }
     rescue StandardError
       nil
     end
@@ -54,9 +64,10 @@ class TestLLMConnectionPool < Minitest::Test
       loop do
         client = @server.accept
         @accepts += 1
+        @clients << client
         # One thread per connection so a second concurrent client (nested
         # call fallback) is served while the first connection stays open.
-        Thread.new(client) { |c| serve_client(c) }
+        @client_threads << Thread.new(client) { |c| serve_client(c) }
       end
     rescue StandardError
       nil

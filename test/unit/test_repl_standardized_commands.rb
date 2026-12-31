@@ -12,6 +12,7 @@ class TestReplStandardizedCommands < Minitest::Test
   end
 
   def teardown
+    @shell.stop
     begin
       FileUtils.remove_entry(@temp_root)
     rescue

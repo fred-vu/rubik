@@ -11,9 +11,11 @@ class TestBufferReminderAndAutoApply < Minitest::Test
     # Buffer/auto-apply mechanics, not the maestro doctrine (its own suite:
     # test_maestro_gate.rb) — the scripted root agent edits directly.
     @config.set("subagents.maestro_gate", false)
+    @shells = []
   end
 
   def teardown
+    @shells.each(&:stop)
     remove_temp_dir(@temp_root)
     remove_temp_dir(@temp_home)
   end
@@ -82,7 +84,7 @@ class TestBufferReminderAndAutoApply < Minitest::Test
 
   def test_prompt_dirty_indicator
     out = StringIO.new
-    shell = Rubik::REPL::Shell.new(config: @config, buffer_manager: @buffer_manager, output: out)
+    @shells << shell = Rubik::REPL::Shell.new(config: @config, buffer_manager: @buffer_manager, output: out)
 
     # Clean buffer prompt
     refute_includes shell.prompt, "DIRTY"
@@ -94,7 +96,7 @@ class TestBufferReminderAndAutoApply < Minitest::Test
 
   def test_turn_based_reminder_in_repl
     out = StringIO.new
-    shell = Rubik::REPL::Shell.new(config: @config, buffer_manager: @buffer_manager, output: out)
+    @shells << shell = Rubik::REPL::Shell.new(config: @config, buffer_manager: @buffer_manager, output: out)
     @config.set("buffer.reminder_interval", 2)
 
     # 1. Modify buffer
@@ -111,7 +113,7 @@ class TestBufferReminderAndAutoApply < Minitest::Test
 
   def test_autoapply_repl_command
     out = StringIO.new
-    shell = Rubik::REPL::Shell.new(config: @config, buffer_manager: @buffer_manager, output: out)
+    @shells << shell = Rubik::REPL::Shell.new(config: @config, buffer_manager: @buffer_manager, output: out)
 
     shell.execute_input("!autoapply on_test")
     assert_includes out.string, "Buffer auto-apply policy set to 'on_test'"
@@ -125,7 +127,7 @@ class TestBufferReminderAndAutoApply < Minitest::Test
   def test_orchestrator_auto_applies_on_finish_when_configured
     @config.set("buffer.auto_apply", "on_finish")
     out = StringIO.new
-    shell = Rubik::REPL::Shell.new(config: @config, buffer_manager: @buffer_manager, output: out)
+    @shells << shell = Rubik::REPL::Shell.new(config: @config, buffer_manager: @buffer_manager, output: out)
 
     mock_provider = Class.new(Rubik::LLM::BaseProvider) do
       def complete(_messages, _opts = {})
@@ -157,7 +159,7 @@ class TestBufferReminderAndAutoApply < Minitest::Test
   def test_orchestrator_auto_applies_pre_execution_when_configured
     @config.set("buffer.auto_apply", "on_test")
     out = StringIO.new
-    shell = Rubik::REPL::Shell.new(config: @config, buffer_manager: @buffer_manager, output: out)
+    @shells << shell = Rubik::REPL::Shell.new(config: @config, buffer_manager: @buffer_manager, output: out)
 
     mock_provider = Class.new(Rubik::LLM::BaseProvider) do
       def initialize
