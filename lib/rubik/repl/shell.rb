@@ -74,6 +74,7 @@ module Rubik
         @terminal_guard = terminal_guard || TerminalGuard.new(
           output: @output,
           reline: @reline,
+          dmesg: @dmesg,
           quiet: Rubik::Config.get(@config, "ui.quiet_notices", false) == true
         )
         @hooks = Hooks.new

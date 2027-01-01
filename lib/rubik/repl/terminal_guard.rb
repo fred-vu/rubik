@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "monitor"
+require_relative "../errors"
 require_relative "../ui/capability"
 require_relative "console_io_errors"
 
@@ -17,10 +18,12 @@ module Rubik
 
       attr_accessor :quiet, :output, :reline
 
-      def initialize(output: $stdout, reline: Reline, quiet: false)
+      def initialize(output: $stdout, reline: Reline, quiet: false, dmesg: nil)
         super()
         @output = output
         @reline = reline
+        @dmesg = dmesg
+        @wakeup_failure_logged = false
         @quiet = quiet
         @reading = false
         @collecting = false
@@ -86,44 +89,29 @@ module Rubik
         true
       end
 
-      # Plan 109: true when Reline is blocked reading AND the in-progress
-      # line is empty — the only state where an injected Enter submits an
-      # EMPTY line and cannot truncate user typing. respond_to? guards
-      # follow the redisplay_cleanly pattern: a double without
-      # line_buffer cannot prove emptiness, so it reads as "not idle"
-      # (never wake).
+      # Without line_buffer we cannot prove that injecting Enter is safe.
       def idle_and_empty?
-        synchronize do
-          return false unless @reading
-          return false unless @reline.respond_to?(:line_buffer)
-
-          @reline.line_buffer.to_s.strip.empty?
-        end
+        synchronize { @reading && line_buffer_available? && empty_line? }
       end
 
-      # Plan 109: wake a blocked empty readline by injecting an Enter. Reline
-      # 0.7.0's IO gates (ANSI/Windows/Dumb) poll and re-check their ungetc
-      # buffer (10ms/100ms/100ms), so the injection reaches the blocked reader on
-      # every gate (per-poll re-check is 0.7.0+, floored in rubik.gemspec and
-      # pinned by test_reline_wakeup_contract.rb). idle_and_empty? is
-      # re-evaluated inside this critical section (Monitor reentrancy makes the
-      # nested synchronize free); the residual window between check and gate
-      # consumption is inherent to Reline's thread model and accepted. A failing
-      # ungetc degrades to false (never into the kworker); with_reading never
-      # holds this monitor during readline, so this cannot deadlock with it.
+      # Plan 109: Reline's IO gates poll the ungetc buffer. Check the line and
+      # inject Enter under the same monitor, then log failures outside it.
       def safe_wakeup!
-        synchronize do
-          return false if @collecting
-          return false unless idle_and_empty?
-          return false unless @reline.respond_to?(:ungetc)
+        failure = synchronize do
+          return false if @collecting || !@reading
+          next Rubik::StateError.new("wakeup requires Reline.line_buffer") unless line_buffer_available?
+          return false unless empty_line?
+          next Rubik::StateError.new("wakeup requires Reline.ungetc") unless @reline.respond_to?(:ungetc)
 
-          begin
-            @reline.ungetc("\n".ord)
-          rescue StandardError
-            return false
-          end
-          true
+          @reline.ungetc("\n".ord)
+          return true
+        rescue StandardError => e
+          raise unless ConsoleIoErrors.transient?(e)
+
+          e
         end
+        log_wakeup_failure(failure)
+        false
       end
 
       # Plan 109: paste collectors (explicit !paste block, paste-burst
@@ -138,6 +126,19 @@ module Rubik
       end
 
       private
+
+      def line_buffer_available? = @reline.respond_to?(:line_buffer)
+      def empty_line? = @reline.line_buffer.to_s.strip.empty?
+
+      def log_wakeup_failure(error)
+        synchronize do
+          return if @wakeup_failure_logged
+
+          @wakeup_failure_logged = true
+        end
+        ConsoleIoErrors.log_once(:wakeup, error)
+        @dmesg&.log(:repl, :warn, "wakeup failed: #{error.class}: #{error.message}")
+      end
 
       # Terminal writes happen outside the monitor (issue #635): a blocked
       # stdout must not stall every thread waiting on guard state.

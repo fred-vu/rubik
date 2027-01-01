@@ -142,6 +142,59 @@ class TestReplConsoleEbadf < Minitest::Test
     assert_raises(RuntimeError) { guard.print_safe_notice("hello", force: true) }
   end
 
+  def test_failed_wakeup_logs_once_and_allows_the_next_wake
+    reline = Object.new
+    injected = []
+    reline.define_singleton_method(:line_buffer) { "" }
+    reline.define_singleton_method(:ungetc) do |char|
+      injected << char
+      raise Errno::EBADF if injected.size <= 2
+    end
+    dmesg = Rubik::Kernel::Dmesg.new
+    guard = Rubik::REPL::TerminalGuard.new(reline: reline, dmesg: dmesg)
+    warnings = []
+
+    Rubik::Log.stub(:warn, ->(subsystem, message) { warnings << [subsystem, message] }) do
+      guard.with_reading do
+        2.times { refute guard.safe_wakeup! }
+        assert guard.safe_wakeup!
+      end
+    end
+
+    assert_equal ["\n".ord] * 3, injected
+    assert_equal 1, warnings.size
+    assert_equal :repl, warnings.first.first
+    assert_includes warnings.first.last, "Errno::EBADF"
+    assert_equal 1, dmesg.size
+    assert_includes dmesg.formatted, "wakeup failed: Errno::EBADF"
+  end
+
+  def test_wakeup_reports_missing_reline_methods_once
+    Rubik::Log.stub(:warn, nil) do
+      [:line_buffer, :ungetc].each do |missing|
+        reline = Object.new
+        reline.define_singleton_method(:line_buffer) { "" } if missing == :ungetc
+        dmesg = Rubik::Kernel::Dmesg.new
+        guard = Rubik::REPL::TerminalGuard.new(reline: reline, dmesg: dmesg)
+        refute guard.safe_wakeup!
+        assert_empty dmesg.tail
+        guard.with_reading { 2.times { refute guard.safe_wakeup! } }
+        assert_equal 1, dmesg.size
+        assert_includes dmesg.formatted, "Reline.#{missing}"
+      end
+    end
+  end
+
+  def test_wakeup_propagates_unexpected_errors
+    reline = Object.new
+    reline.define_singleton_method(:line_buffer) { "" }
+    reline.define_singleton_method(:ungetc) { |_| raise "real bug" }
+    guard = Rubik::REPL::TerminalGuard.new(reline: reline)
+
+    error = assert_raises(RuntimeError) { guard.with_reading { guard.safe_wakeup! } }
+    assert_equal "real bug", error.message
+  end
+
   def test_safe_readline_returns_nil_and_loop_stops_on_reline_ebadf
     target = Target.new(BrokenOutput.new)
     target.define_singleton_method(:stop) { nil }
