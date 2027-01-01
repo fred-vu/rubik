@@ -17,6 +17,7 @@ module Rubik
       # Issue #1354: bound in-memory Reline history so long REPL sessions do
       # not grow the global history array without limit.
       MAX_HISTORY_ENTRIES = 1000
+      MAX_READ_RETRIES = 2
 
       # Opener shape shared by heredoc detection and the paste-burst gate: a
       # pasted `<< EOF` must enter heredoc mode, never join a burst (#684).
@@ -50,6 +51,7 @@ module Rubik
         multiline_buffer = []
         heredoc_delimiter = nil
         last_line_at = nil
+        console_failed = false
         completed = false
         print_banner
         maybe_offer_connect_wizard! if respond_to?(:maybe_offer_connect_wizard!)
@@ -57,7 +59,10 @@ module Rubik
         Rubik::UI::InterruptHandler.with_handler do
           while @running
             result = read_and_process_line(multiline_buffer, heredoc_delimiter, last_line_at: last_line_at)
-            break if result[:stop]
+            if result[:stop]
+              console_failed = result[:console_failed]
+              break
+            end
 
             multiline_buffer = result[:buffer]
             heredoc_delimiter = result[:delimiter]
@@ -65,6 +70,7 @@ module Rubik
           end
         end
         completed = true
+        console_failed ? :console_failed : true
       ensure
         @interactive_prompt_loop = false
         stop(unwinding: !completed)
@@ -77,6 +83,7 @@ module Rubik
       # readline-based collection while the mode is active.
       def run_paste_mode
         text = read_paste_block
+        return console_failure if text == :console_failed
         return { stop: false, buffer: [], delimiter: nil } if text.strip.empty?
 
         submit_interactive_prompt(text)
@@ -123,6 +130,8 @@ module Rubik
           # so a pending buffer keeps the wake deferred.
           retry_wake = heredoc_delimiter.nil? && multiline_buffer.empty?
           line = safe_readline(current_prompt, add_history: false, retry_wake: retry_wake)
+          return console_failure if line == :console_failed
+
           @output.puts box_bottom_border if boxed
         rescue StandardError => e
           raise unless ConsoleIoErrors.transient?(e)
@@ -211,6 +220,8 @@ module Rubik
         collector = lambda do
           loop do
             line = safe_readline("paste… ", add_history: false)
+            break :console_failed if line == :console_failed
+
             now = paste_clock
             break if line.nil? || line == "\x04" || line == "\x1a" # EOF flushes the block
 
@@ -228,11 +239,13 @@ module Rubik
             lines << line
           end
         end
-        if @terminal_guard.respond_to?(:with_collecting)
-          @terminal_guard.with_collecting(&collector)
-        else
-          collector.call
-        end
+        result = if @terminal_guard.respond_to?(:with_collecting)
+                   @terminal_guard.with_collecting(&collector)
+                 else
+                   collector.call
+                 end
+        return console_failure if result == :console_failed
+
         text = lines.join("\n")
         submit_interactive_prompt(text)
         # Return the final line timestamp so a following paste burst chain
@@ -240,7 +253,36 @@ module Rubik
         { stop: false, buffer: [], delimiter: nil, last_line_at: last_at }
       end
 
+      # Only a successful read can return EOF. Restore the original draft
+      # on retries because read_restored_prompt consumes it on entry.
       def safe_readline(prompt, add_history: false, retry_wake: false)
+        retries = 0
+        restored_prompt = @prompt_restore
+        begin
+          read_prompt_once(prompt, add_history, retry_wake)
+        rescue StandardError => e
+          raise unless ConsoleIoErrors.transient?(e)
+
+          ConsoleIoErrors.record_read_failure(e)
+          if retries < MAX_READ_RETRIES
+            retries += 1
+            Rubik::UI::InterruptHandler.restore_console_after_interrupt
+            @prompt_restore = restored_prompt
+            retry
+          end
+
+          ConsoleIoErrors.notice_write(:console_failure_notice) do
+            @output.puts "[Rubik] Console read failed (#{e.class}). Check ~/.rubik/crash.log for details."
+          end
+          :console_failed
+        end
+      end
+
+      def console_failure
+        { stop: true, buffer: [], delimiter: nil, console_failed: true }
+      end
+
+      def read_prompt_once(prompt, add_history, retry_wake)
         return read_restored_prompt(prompt) if @prompt_restore
 
         if @terminal_guard
@@ -251,14 +293,6 @@ module Rubik
         else
           @reline.readline(prompt, add_history)
         end
-      rescue StandardError => e
-        # A stale Windows console handle (Errno::EBADF) from Reline's IO gate
-        # ends the read: nil flows into handle_eof, which stops the loop rather
-        # than spinning on a broken prompt.
-        raise unless ConsoleIoErrors.transient?(e)
-
-        ConsoleIoErrors.log_once(:reline_readline, e)
-        nil
       end
 
       # Issue #754: the prompt-side wake retry. Runs INSIDE the guard's
@@ -417,11 +451,6 @@ module Rubik
         else
           reader.call
         end
-      rescue StandardError => e
-        raise unless ConsoleIoErrors.transient?(e)
-
-        ConsoleIoErrors.log_once(:reline_restored_prompt, e)
-        nil
       ensure
         begin
           scope&.dispose

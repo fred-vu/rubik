@@ -123,5 +123,5 @@ if options[:script]
     shell.run(f)
   end
 else
-  shell.run
+  Kernel.exit(1) if shell.run == :console_failed
 end

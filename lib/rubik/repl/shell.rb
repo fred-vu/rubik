@@ -214,12 +214,9 @@ module Rubik
         @stop_monitor.synchronize { @stopped = false } # a Shell may be reused after an idempotent stop
         completed = false
 
-        if input_stream
-          run_stream(input_stream)
-        else
-          run_interactive
-        end
+        result = input_stream ? run_stream(input_stream) : run_interactive
         completed = true
+        result == :console_failed ? :console_failed : true
       ensure
         # #685: stream/script mode must tear down just like interactive mode.
         # run_interactive has its own ensure; stop is idempotent, so the

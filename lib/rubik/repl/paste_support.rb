@@ -74,6 +74,7 @@ module Rubik
         collector = lambda do
           loop do
             line = respond_to?(:safe_readline) ? safe_readline("paste > ", add_history: false) : read_paste_fallback("paste > ")
+            break :console_failed if line == :console_failed
             break if line.nil? # EOF -> elimizdekiyle bitir
             break if ["\x04", "\x1a"].include?(line)
             break if line.strip == "."
@@ -81,11 +82,13 @@ module Rubik
             lines << line
           end
         end
-        if @terminal_guard.respond_to?(:with_collecting)
-          @terminal_guard.with_collecting(&collector)
-        else
-          collector.call
-        end
+        result = if @terminal_guard.respond_to?(:with_collecting)
+                   @terminal_guard.with_collecting(&collector)
+                 else
+                   collector.call
+                 end
+        return :console_failed if result == :console_failed
+
         lines.join("\n")
       end
 

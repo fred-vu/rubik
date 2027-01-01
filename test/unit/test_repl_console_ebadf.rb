@@ -9,7 +9,7 @@ require "rubik/repl/paste_support"
 require "rubik/repl/command_parser"
 
 # Regression guard for the Windows-only `[REPL Error] Errno::EBADF` leak: a
-# stale console handle must be treated as transient (log once, never escape),
+# stale console read must recover or report a bounded failure,
 # while a genuine bug still surfaces through the generic rescue and the log.
 class TestReplConsoleEbadf < Minitest::Test
   # Console double whose writes raise. Used both as a REPL output and as the
@@ -49,6 +49,7 @@ class TestReplConsoleEbadf < Minitest::Test
   # @output plus a @reline module exposing HISTORY.
   class Target
     include Rubik::REPL::InputLoop
+    include Rubik::REPL::PasteSupport
 
     attr_reader :output
 
@@ -62,6 +63,14 @@ class TestReplConsoleEbadf < Minitest::Test
     def prepare_prompt_line(_heredoc_active) = ["rubik> ", false]
     def paste_clock = 1.0
     def paste_burst_eligible? = false
+    def print_banner = nil
+    def stop(**)
+      @running = false
+    end
+
+    def on_read(&reader)
+      @reline.define_singleton_method(:readline, &reader)
+    end
   end
 
   def setup
@@ -142,21 +151,75 @@ class TestReplConsoleEbadf < Minitest::Test
     assert_raises(RuntimeError) { guard.print_safe_notice("hello", force: true) }
   end
 
-  def test_safe_readline_returns_nil_and_loop_stops_on_reline_ebadf
-    target = Target.new(BrokenOutput.new)
-    target.define_singleton_method(:stop) { nil }
-    target.instance_variable_get(:@reline).define_singleton_method(:readline) do |*_args|
-      raise Errno::EBADF, "Bad file descriptor"
-    end
-    assert_nil target.safe_readline("rubik> ")
+  def test_readline_recovers_on_the_second_retry
+    target = Target.new(StringIO.new)
+    resets = 0
+    target.on_read do |*_args|
+      raise Errno::EBADF if resets < 2
 
-    logged = []
-    result = Rubik::Log.stub(:error, ->(subsystem, message) { logged << [subsystem, message] }) do
-      target.read_and_process_line([], nil, last_line_at: 1.0)
+      "recovered"
+    end
+    Rubik::REPL::ConsoleIoErrors.stub(:record_read_failure, nil) do
+      Rubik::UI::InterruptHandler.stub(:restore_console_after_interrupt, -> { resets += 1 }) do
+        assert_equal "recovered", target.safe_readline("rubik> ")
+      end
+    end
+    assert_equal 2, resets
+    assert_empty target.output.string
+  end
+
+  def test_exhausted_read_reports_failure_and_persists_redacted_attempts
+    target = Target.new(StringIO.new)
+    target.on_read do |*_args|
+      error = Errno::EBADF.new("password=private-value")
+      error.set_backtrace(["frame-one", "frame-two", "frame-three", "frame-four", "frame-five", "frame-six"])
+      raise error
+    end
+    warnings = []
+    home = Dir.mktmpdir("rubik_console")
+    path = File.join(home, ".rubik", "crash.log")
+    FileUtils.mkdir_p(File.dirname(path))
+    File.binwrite(path, "x" * Rubik::REPL::ConsoleIoErrors::CRASH_LOG_LIMIT)
+    Rubik::Platform.stub(:home_dir, home) do
+      Rubik::Log.stub(:warn, ->(_subsystem, message) { warnings << message }) do
+        Rubik::UI::InterruptHandler.stub(:restore_console_after_interrupt, nil) do
+          assert_equal :console_failed, target.run_interactive
+        end
+      end
     end
 
-    assert_equal true, result[:stop]
-    assert_empty logged
+    assert_equal 1, target.output.string.lines.size
+    assert_includes target.output.string, "Errno::EBADF"
+    assert_includes target.output.string, "~/.rubik/crash.log"
+    assert_equal 3, warnings.size
+    assert_equal Rubik::REPL::ConsoleIoErrors::CRASH_LOG_LIMIT, File.size("#{path}.1")
+    persisted = File.read(path)
+    assert_equal 3, persisted.scan("Errno::EBADF").size
+    [persisted, *warnings].each do |diagnostic|
+      assert_includes diagnostic, "frame-five"
+      refute_includes diagnostic, "frame-six"
+      refute_includes diagnostic, "private-value"
+    end
+  ensure
+    remove_temp_dir(home)
+  end
+
+  def test_real_eof_stops_silently_without_retry
+    [nil, "\x04", "\x1a"].each do |eof|
+      target = Target.new(StringIO.new)
+      target.on_read { |*_args| eof }
+      assert_equal true, target.run_interactive
+      assert_empty target.output.string
+    end
+  end
+
+  def test_console_failure_never_submits_a_partial_paste
+    target = Target.new(StringIO.new)
+    target.define_singleton_method(:execute_input) { |_text| flunk "partial paste was submitted" }
+    target.define_singleton_method(:safe_readline) { |*_args, **_kwargs| :console_failed }
+    assert_equal true, target.collect_paste_burst("partial")[:console_failed]
+    target.request_paste!
+    assert_equal true, target.read_and_process_line([], nil)[:console_failed]
   end
 
   def test_prompt_loop_stops_and_logs_once_on_console_ebadf_outside_safe_readline
