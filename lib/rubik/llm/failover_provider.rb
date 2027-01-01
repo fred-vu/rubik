@@ -12,8 +12,8 @@ module Rubik
     # each fallback, but only on transient errors (after the provider's
     # own retry budget is exhausted) or when a provider's circuit
     # breaker is open. Transient means a transient ClientError or a
-    # StandardError Rubik::LLM.transient_error? classifies as a
-    # transport hiccup; permanent errors (4xx, non-transient
+    # transport hiccup classified by Rubik::LLM.transient_error?
+    # on the error or its immediate cause; permanent errors (4xx, non-transient
     # StandardErrors) never fail over from the primary, but a permanent
     # error from a *fallback* continues to the next fallback (#910). A
     # failure after any chunk was delivered never switches — the
@@ -205,7 +205,8 @@ module Rubik
       end
 
       def transient_failure?(error)
-        (error.is_a?(ClientError) && error.transient?) || Rubik::LLM.transient_error?(error)
+        (error.is_a?(ClientError) && error.transient?) ||
+          Rubik::LLM.transient_error?(error) || Rubik::LLM.transient_error?(error.cause)
       end
 
       def log_switch(from_key, to_key, error, transient: true)

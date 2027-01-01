@@ -32,6 +32,11 @@ class TestLLMFailover < Minitest::Test
       when :transient_stdlib then raise Errno::ECONNRESET, "connection reset by peer"
       when :nontransient_stdlib then raise ArgumentError, "bad argument"
       when :interrupt then raise Interrupt
+      when :wrapped_timeout, :mid_stream_timeout
+        block.call(Rubik::LLM::Chunk.new(text_delta: "partial")) if @behavior == :mid_stream_timeout
+        raise Rubik::LLM::ClientError, "stream failed", cause: Net::ReadTimeout.new
+      when :wrapped_permanent
+        raise Rubik::LLM::ClientError, "bad request", cause: ArgumentError.new("invalid input")
       when :mid_stream
         block.call(Rubik::LLM::Chunk.new(text_delta: "partial"))
         raise Rubik::LLM::ClientError.new("cut", transient: true)
@@ -139,6 +144,38 @@ class TestLLMFailover < Minitest::Test
     assert_equal 1, primary.calls
     assert_equal 1, fallback.calls
     assert_equal "ok", chunks.map(&:text_delta).compact.join
+  end
+
+  def test_wrapped_read_timeout_before_delivery_fails_over_and_counts_once
+    decorator, primary, fallback, breaker = build(:wrapped_timeout)
+    chunks = []
+    decorator.stream_chat([]) { |chunk| chunks << chunk.text_delta }
+
+    assert_equal ["ok"], chunks
+    assert_equal 1, primary.calls
+    assert_equal 1, fallback.calls
+    assert_equal 1, breaker.stats.fetch("primary").fetch(:count)
+  end
+
+  def test_wrapped_read_timeout_after_delivery_propagates_without_switching
+    decorator, _primary, fallback, breaker = build(:mid_stream_timeout)
+    chunks = []
+    error = assert_raises(Rubik::LLM::ClientError) do
+      decorator.stream_chat([]) { |chunk| chunks << chunk.text_delta }
+    end
+
+    assert_instance_of Net::ReadTimeout, error.cause
+    assert_equal ["partial"], chunks
+    assert_equal 0, fallback.calls
+    assert_equal 1, breaker.stats.fetch("primary").fetch(:count)
+  end
+
+  def test_wrapped_permanent_error_never_fails_over
+    decorator, _primary, fallback, breaker = build(:wrapped_permanent)
+    assert_raises(Rubik::LLM::ClientError) { decorator.stream_chat([]) { |_chunk| nil } }
+
+    assert_equal 0, fallback.calls
+    assert_empty breaker.stats
   end
 
   def test_permanent_error_never_fails_over
