@@ -91,6 +91,45 @@ class TestSubagentReactiveWakeup < Minitest::Test
     assert_equal ["\n".ord], reline.ungetc_calls
   end
 
+  def test_safe_wakeup_transient_ebadf_returns_false_and_logs_once
+    Rubik::Log.reset_warn_once!
+    begin
+      reline = Class.new(WakeReline) do
+        def ungetc(_char)
+          raise Errno::EBADF, "Bad file descriptor"
+        end
+      end.new
+      guard = Rubik::REPL::TerminalGuard.new(output: StringIO.new, reline: reline)
+
+      warned = []
+      result = Rubik::Log.stub(:warn, ->(subsystem, message) { warned << [subsystem, message] }) do
+        guard.with_reading do
+          [guard.safe_wakeup!, guard.safe_wakeup!]
+        end
+      end
+
+      assert_equal [false, false], result, "a transient console fault loses the wake, never raises into the kworker"
+      assert_equal 1, warned.size, "transient wake failure must log exactly once"
+      assert_equal :repl, warned.first.first
+      assert_includes warned.first.last, "Errno::EBADF"
+    ensure
+      Rubik::Log.reset_warn_once!
+    end
+  end
+
+  def test_safe_wakeup_non_transient_error_propagates
+    reline = Class.new(WakeReline) do
+      def ungetc(_char)
+        raise "real wake bug"
+      end
+    end.new
+    guard = Rubik::REPL::TerminalGuard.new(output: StringIO.new, reline: reline)
+
+    guard.with_reading do
+      assert_raises(RuntimeError) { guard.safe_wakeup! }
+    end
+  end
+
   def test_safe_wakeup_skipped_when_user_typing
     reline = WakeReline.new
     reline.line_buffer = "half-typed"
@@ -103,17 +142,62 @@ class TestSubagentReactiveWakeup < Minitest::Test
   end
 
   def test_wake_primitives_inert_on_doubles_without_reline_api
-    reline = Class.new do
-      def readline(_prompt, _history = nil)
-        "mock input"
-      end
-    end.new
-    guard = Rubik::REPL::TerminalGuard.new(output: StringIO.new, reline: reline)
+    Rubik::Log.reset_warn_once!
+    begin
+      reline = Class.new do
+        def readline(_prompt, _history = nil)
+          "mock input"
+        end
+      end.new
+      guard = Rubik::REPL::TerminalGuard.new(output: StringIO.new, reline: reline)
 
-    refute guard.idle_and_empty?
-    guard.with_reading do
-      refute guard.idle_and_empty?
-      refute guard.safe_wakeup!
+      warned = []
+      Rubik::Log.stub(:warn, ->(subsystem, message) { warned << [subsystem, message] }) do
+        refute guard.idle_and_empty?
+        guard.with_reading do
+          refute guard.idle_and_empty?
+          refute guard.safe_wakeup!
+          refute guard.safe_wakeup!
+        end
+      end
+
+      assert_equal 1, warned.size, "unexpected refusal must log once, not per wake attempt"
+      assert_equal :repl, warned.first.first
+      assert_includes warned.first.last, "lacks line_buffer"
+    ensure
+      Rubik::Log.reset_warn_once!
+    end
+  end
+
+  def test_safe_wakeup_logs_once_when_double_lacks_ungetc
+    Rubik::Log.reset_warn_once!
+    begin
+      reline = Class.new do
+        attr_accessor :line_buffer
+
+        def initialize
+          @line_buffer = ""
+        end
+
+        def readline(_prompt, *_)
+          ""
+        end
+      end.new
+      guard = Rubik::REPL::TerminalGuard.new(output: StringIO.new, reline: reline)
+
+      warned = []
+      Rubik::Log.stub(:warn, ->(subsystem, message) { warned << [subsystem, message] }) do
+        guard.with_reading do
+          refute guard.safe_wakeup!
+          refute guard.safe_wakeup!
+        end
+      end
+
+      assert_equal 1, warned.size, "missing-ungetc refusal must log once, not per wake attempt"
+      assert_equal :repl, warned.first.first
+      assert_includes warned.first.last, "lacks ungetc"
+    ensure
+      Rubik::Log.reset_warn_once!
     end
   end
 

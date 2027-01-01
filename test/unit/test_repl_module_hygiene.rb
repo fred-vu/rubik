@@ -23,7 +23,8 @@ class TestReplModuleHygiene < Minitest::Test
   def test_repl_terminal_guard_hygiene
     # 170 (was 120, Plan 109): the wake primitives (idle_and_empty? /
     # safe_wakeup! / with_collecting) joined the guard — still
-    # single-purpose terminal safety.
+    # single-purpose terminal safety. #1373 adds once-only wake-failure
+    # logging inside the same cap; comments were trimmed to fit.
     assert line_count("repl/terminal_guard.rb") < 170, "terminal_guard.rb must stay under 170 lines"
   end
 
