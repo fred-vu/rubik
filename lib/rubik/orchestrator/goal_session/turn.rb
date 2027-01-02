@@ -3,6 +3,7 @@
 require_relative "../../buffer/apply_contract"
 require_relative "../../log"
 require_relative "../../config_reader"
+require_relative "../../llm/transient"
 require_relative "../../platform"
 require_relative "../goal_registry"
 require_relative "../goal_auto_resume"
@@ -21,7 +22,7 @@ module Rubik
         # ORTAK gövdesi. start callable'ı yolu seçer — başlangıç → loop.run,
         # süreç-içi → loop.resume! (prefix nesne-özdeş), çapraz-süreç → resume_from.
         # Askı dalı (#106): SADECE transient ClientError SUSPENDED'a gider;
-        # kalıcı hatalar (moderasyon/401/read-timeout) fail_goal çıktısını korur.
+        # kalıcı hatalar (moderasyon/401) fail_goal çıktısını korur.
         def drive_goal_turn(ctx, orchestrator:, goal_state:, goal_ledger:,
                             goal_text:, goal_id:, record_pair:, start:)
           ctx.active_loop = orchestrator
@@ -51,7 +52,7 @@ module Rubik
             # spinner temizliği dispatch katmanına (execute_command) aittir.
             # next yerine return: rescue sonrası res'siz terminal
             # eşlemesine düşülmesin.
-            if e.respond_to?(:transient?) && e.transient?
+            if Rubik::LLM.transient_failure?(e)
               suspend_goal_turn(ctx, orchestrator: orchestrator, goal_state: goal_state, goal_ledger: goal_ledger,
                                      goal_text: goal_text, goal_id: goal_id, record_pair: record_pair, reason: e.message,
                                      tokens: orchestrator.total_tokens, transient: true)

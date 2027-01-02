@@ -213,15 +213,7 @@ module Rubik
       # stream_chat refuses to switch afterwards); the client's retry
       # policy is untouched.
       def transient_failure?(error)
-        current = error
-        seen = {}.compare_by_identity
-        until current.nil? || seen.key?(current)
-          seen[current] = true
-          return true if (current.is_a?(ClientError) && current.transient?) || Rubik::LLM.transient_error?(current)
-
-          current = current.respond_to?(:cause) ? current.cause : nil
-        end
-        false
+        Rubik::LLM.transient_failure?(error)
       end
 
       def log_switch(from_key, to_key, error, transient: true)

@@ -83,6 +83,30 @@ class TestSubagentResilience < Minitest::Test
     refute res.transient_error?(OpenSSL::X509::CertificateError.new("certificate verify failed"))
   end
 
+  def test_wrapped_transport_errors_are_transient_but_certificate_errors_are_permanent
+    res = Rubik::Orchestrator::Subagent::Resilience
+    ssl = wrapped_client_error(OpenSSL::SSL::SSLError.new("certificate verify failed"))
+    cert = wrapped_client_error(OpenSSL::X509::CertificateError.new("certificate verify failed"))
+    timeout = wrapped_client_error(wrapped_client_error(Net::ReadTimeout.new("slow")))
+
+    assert res.transient_error?(ssl)
+    assert res.transient_error?(timeout)
+    refute res.transient_error?(cert)
+  end
+
+  def test_cyclic_cause_stays_permanent
+    error = Rubik::LLM::ClientError.new("stream failed")
+    error.define_singleton_method(:cause) { self }
+
+    refute Rubik::Orchestrator::Subagent::Resilience.transient_error?(error)
+  end
+
+  def wrapped_client_error(cause)
+    raise Rubik::LLM::ClientError.new("stream failed"), cause: cause
+  rescue Rubik::LLM::ClientError => error
+    error
+  end
+
   # The subagent plane delegates class-shape matching to the shared LLM
   # predicate (llm/transient.rb). The predicate must stay a SUPERSET of the
   # client's rescue list — every error the client retries must also be

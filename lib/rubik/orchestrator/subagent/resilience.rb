@@ -46,26 +46,12 @@ module Rubik
           # typed flag and the status-shaped fallback ("exit code 502 not
           # transient", #681).
           return false if msg.match?(/\bnot transient\b/i)
-          # Typed-flag parity (issue #799): the LLM client decides
-          # transient-vs-permanent AT THE RAISE POINT (ClientError#transient?,
-          # set by RateLimitError and the network-exhaustion paths). The goal
-          # session already consumes the flag (goal_session.rb), so the
-          # subagent plane must not downgrade a typed-transient error back to
-          # permanent just because its wording misses the message regex.
+          # Honor custom transient flags (#799) and provider wording before
+          # checking the same transport causes as failover and goal turns.
           return true if err.respond_to?(:transient?) && err.transient?
           return true if msg.match?(TRANSIENT_PATTERN)
-          return true if defined?(Rubik::LLM::ClientError) && err.is_a?(Rubik::LLM::ClientError) && msg.match?(TRANSIENT_PATTERN)
 
-          transient_exception_class?(err)
-        end
-
-        # Class-shape matching lives in one home now (llm/transient.rb):
-        # Rubik::LLM.transient_error? is a superset of the client's
-        # RETRYABLE_ERRORS rescue list, so a network flap the client would
-        # retry (ECONNABORTED / ENETUNREACH / EHOSTUNREACH / ETIMEDOUT)
-        # no longer prematurely fails the whole subagent step.
-        def transient_exception_class?(err)
-          Rubik::LLM.transient_error?(err)
+          Rubik::LLM.transient_failure?(err)
         end
 
         def retry_transient(config: nil, gate: nil, max_retries: nil, backoff_base: nil, on_retry: nil, &block)

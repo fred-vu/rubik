@@ -28,5 +28,18 @@ module Rubik
       name = exception.class.name.to_s
       TRANSIENT_ERROR_NAMES.any? { |fragment| name.include?(fragment) }
     end
+
+    # Streaming can wrap transport failures in a non-transient ClientError
+    # to prevent a client retry. Callers still need the original cause (#1391).
+    def transient_failure?(error)
+      seen = {}.compare_by_identity
+      until error.nil? || seen.key?(error)
+        seen[error] = true
+        return true if (defined?(ClientError) && error.is_a?(ClientError) && error.transient?) || transient_error?(error)
+
+        error = error.respond_to?(:cause) ? error.cause : nil
+      end
+      false
+    end
   end
 end

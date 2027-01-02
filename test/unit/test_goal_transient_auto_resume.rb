@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "../test_helper"
+require "openssl"
 require_relative "../../lib/rubik/orchestrator/goal_registry"
 require_relative "../../lib/rubik/orchestrator/goal_state"
 require_relative "../../lib/rubik/runtime/context"
@@ -104,6 +105,28 @@ class TestGoalTransientAutoResume < Minitest::Test
                               goal_text: "ship it", goal_id: "goal-auto-1",
                               record_pair: ->(*, **) {}, reason: "503 provider hiccup",
                               tokens: { input: 1, output: 1 }, transient: transient)
+  end
+
+  def test_goal_suspends_on_wrapped_ssl_error
+    state = drive_with_wrapped_error(OpenSSL::SSL::SSLError.new("certificate verify failed"))
+
+    assert state.suspended?
+    assert_same state, @registry.fetch("goal-auto-1").goal_state
+  end
+
+  def test_goal_fails_on_wrapped_certificate_error
+    state = drive_with_wrapped_error(OpenSSL::X509::CertificateError.new("certificate verify failed"))
+
+    assert_equal :failed, state.status
+    assert_nil @registry.latest
+  end
+
+  def drive_with_wrapped_error(cause)
+    state = goal_state
+    start = ->(_) { raise Rubik::LLM::ClientError.new("stream failed"), cause: cause }
+    GS.drive_goal_turn(build_ctx(cap: 0), orchestrator: FakeLoop.new, goal_state: state, goal_ledger: nil,
+                       goal_text: "ship it", goal_id: "goal-auto-1", record_pair: ->(*, **) {}, start: start)
+    state
   end
 
   def test_transient_suspension_auto_resumes_through_the_resume_seam
