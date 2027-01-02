@@ -255,6 +255,18 @@ class TestConfigUniversalEnv < Minitest::Test
     restore_env(snapshot)
   end
 
+  # Issue #1385: RUBIK_TASKS_MAX_RUNNING must coerce through the typed
+  # schema spec (tasks.max_running, min 1) and reach Config#fetch.
+  def test_tasks_max_running_env_coerces_and_overrides_default
+    snapshot = snapshot_env("RUBIK_TASKS_MAX_RUNNING")
+    ENV["RUBIK_TASKS_MAX_RUNNING"] = "3"
+
+    config = Rubik::Config.new(root_dir: @temp_root, home_dir: @temp_home)
+    assert_equal 3, config.fetch("tasks.max_running")
+  ensure
+    restore_env(snapshot)
+  end
+
   def test_universal_boolean_env_flags_coerce_to_typed_values
     simulated_env = {
       "RUBIK_MCP_ENABLED" => "false",

@@ -211,6 +211,9 @@ module Rubik
         "subagents.pruner.max_steps" => { type: :integer, min: 1, max: 1000 },
         "subagents.pruner.min_turns_between" => { type: :integer, min: 0, max: 1000 },
         "subagents.pruner.model" => { type: :string, nullable: true },
+        # Issue #1385: concurrent background-task cap enforced by
+        # TaskManager#start; typed so RUBIK_TASKS_MAX_RUNNING coerces.
+        "tasks.max_running" => { type: :integer, min: 1 },
         "goal.ledger.enabled" => { type: :boolean },
         "goal.ledger.verify" => { type: :boolean },
         "goal.ledger.observe_projection" => { type: :boolean }

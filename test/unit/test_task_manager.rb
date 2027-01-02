@@ -486,7 +486,9 @@ class TestTaskManager < Minitest::Test
   end
 
   def test_completed_tasks_without_init_dispose_their_scoped_contexts
-    manager = Rubik::Runtime::TaskManager.new(guard: @guard, context: @context)
+    # Issue #1385 cap: the 150-task loop drives concurrent starts, so this
+    # retention test injects a cap above the loop size.
+    manager = Rubik::Runtime::TaskManager.new(guard: @guard, context: @context, config: { "tasks" => { "max_running" => 200 } })
     baseline_children = @context.instance_variable_get(:@children).size
     baseline_inverses = @context.disposable_count
 
@@ -513,7 +515,8 @@ class TestTaskManager < Minitest::Test
 
   def test_completed_tasks_with_init_evict_units_at_reap
     init = Rubik::Kernel::Init.new(context: @context)
-    manager = Rubik::Runtime::TaskManager.new(guard: @guard, context: @context, init: init)
+    # Issue #1385 cap: see test_completed_tasks_without_init_* above.
+    manager = Rubik::Runtime::TaskManager.new(guard: @guard, context: @context, init: init, config: { "tasks" => { "max_running" => 200 } })
 
     stub_task_spawn(manager) do
       150.times { |i| manager.start("ruby -e 'exit 0' # #{i}") }
@@ -588,5 +591,142 @@ class TestTaskManager < Minitest::Test
     logs = @task_manager.logs(task.id)
     refute logs.join("\n").include?("a" * 30)
     assert_includes logs.join("\n"), Rubik::Security::Redactor::MASK_STRING
+  end
+
+  # =========================================================================
+  # Running-task cap (issue #1385: tasks.max_running, default 8)
+  # =========================================================================
+
+  def capped_manager(cap)
+    Rubik::Runtime::TaskManager.new(
+      guard: @guard, context: @context, config: { "tasks" => { "max_running" => cap } }
+    )
+  end
+
+  def test_start_refuses_at_max_running_cap_with_guidance
+    manager = capped_manager(2)
+    baseline = @context.disposable_count
+
+    manager.start('ruby -e "sleep 30"')
+    manager.start('ruby -e "sleep 30"')
+    error = assert_raises(Rubik::Runtime::TaskLimitExceededError) do
+      manager.start('ruby -e "sleep 30"')
+    end
+
+    assert_equal "Cannot start task because 2 tasks are already running (limit 2). To fix, kill or wait for one.",
+                 error.message
+    assert_equal 2, manager.list.count(&:running?), "a refusal must not register a task"
+    assert_equal baseline + 2, @context.disposable_count, "a refusal must not create a per-task scope"
+  ensure
+    manager&.kill_all
+  end
+
+  def test_start_allowed_after_a_running_task_finishes
+    manager = capped_manager(1)
+    first = manager.start('ruby -e "sleep 30"')
+
+    assert_raises(Rubik::Runtime::TaskLimitExceededError) { manager.start('ruby -e "sleep 30"') }
+
+    manager.kill(first.id)
+    assert wait_until(5.0, step: 0.01) { !first.running? }
+    second = manager.start('ruby -e "sleep 30"')
+    assert second.running?
+  ensure
+    manager&.kill_all
+  end
+
+  def test_max_running_defaults_to_eight_without_config
+    # No injected config and no CONFIG coeffect on @context: the issue
+    # default (8) applies, matching DEFAULT_CONFIG["tasks"]["max_running"].
+    assert_equal 8, Rubik::Runtime::TaskManager::DEFAULT_MAX_RUNNING
+    assert_equal 8, Rubik::Config::Defaults::DEFAULT_CONFIG.dig("tasks", "max_running")
+
+    8.times { @task_manager.start("ruby -e \"sleep 30\"") }
+    error = assert_raises(Rubik::Runtime::TaskLimitExceededError) { @task_manager.start('ruby -e "sleep 30"') }
+    assert_equal "Cannot start task because 8 tasks are already running (limit 8). To fix, kill or wait for one.",
+                 error.message
+  end
+
+  def test_max_running_reads_config_coeffect_when_uninjected
+    @context.provide(Rubik::Coeffects::CONFIG, { "tasks" => { "max_running" => 1 } })
+
+    @task_manager.start('ruby -e "sleep 30"')
+    error = assert_raises(Rubik::Runtime::TaskLimitExceededError) { @task_manager.start('ruby -e "sleep 30"') }
+    assert_includes error.message, "(limit 1)"
+  end
+
+  # Issue #1385 race fix (review subagent-7): concurrent starts must not
+  # race past the cap. A thread parked inside the spawn (slot reserved,
+  # task not yet registered) must already occupy the only slot, so a
+  # second start is refused even though no task is registered yet. The
+  # old check-then-release code counted only registered tasks and let
+  # both starts through.
+  def test_concurrent_start_inside_spawn_occupies_the_slot
+    manager = capped_manager(1)
+    entered_spawn = Queue.new
+    release_spawn = Queue.new
+    wait_release = Queue.new
+    fake_wait_thr = nil
+    manager.define_singleton_method(:open_task_pipes) do |_cmd, _chdir, _ctx, **_kwargs|
+      entered_spawn << true
+      release_spawn.pop
+      rs, ws = IO.pipe
+      ws.close
+      ro, wo = IO.pipe
+      re, we = IO.pipe
+      wo.close
+      we.close
+      fake_wait_thr = Thread.new do
+        wait_release.pop
+        Struct.new(:exitstatus, :success?).new(0, true)
+      ensure
+        begin; ro.close; rescue IOError; nil; end # EOF for the collector threads
+        begin; re.close; rescue IOError; nil; end
+      end
+      fake_wait_thr.define_singleton_method(:pid) { rand(4_000_000..4_099_999) }
+      [rs, ro, re, fake_wait_thr]
+    end
+
+    started = nil
+    starter = Thread.new { started = manager.start('ruby -e "sleep 30"') }
+    entered_spawn.pop # first start is parked in spawn, slot reserved, unregistered
+    assert_empty manager.list, "the parked start has not registered a task yet"
+
+    error = assert_raises(Rubik::Runtime::TaskLimitExceededError) { manager.start('ruby -e "sleep 30"') }
+    assert_includes error.message, "(limit 1)"
+
+    release_spawn << true
+    assert starter.join(5), "the parked start must complete once released"
+    assert started.running?
+    assert_equal 1, manager.list.count(&:running?)
+  ensure
+    release_spawn << true if starter&.alive?
+    starter&.join(5)
+    wait_release << true # let the fake wait thread finish so the watcher exits
+    wait_release << true # a second token: harmless if the thread already exited
+    fake_wait_thr&.join(5)
+    manager&.kill_all
+  end
+
+  # A failed start must release its reservation: after a spawn failure at
+  # cap 1, the next start succeeds instead of being refused by a leaked slot.
+  def test_failed_spawn_releases_the_reserved_slot
+    manager = capped_manager(1)
+    Open3.stub(:popen3, ->(*_args) { raise Errno::ENOENT, "stubbed spawn failure" }) do
+      assert_raises(Errno::ENOENT) { manager.start('ruby -e "exit 0"') }
+    end
+
+    task = manager.start('ruby -e "sleep 30"')
+    assert task.running?
+  ensure
+    manager&.kill_all
+  end
+
+  # Duck-typed injected configs can still carry a non-positive cap (schema
+  # validation forbids < 1 for file/env config); it must fall back to the
+  # default 8, not silently disable enforcement.
+  def test_non_positive_max_running_falls_back_to_default
+    assert_equal 8, capped_manager(0).send(:max_running_cap, @context)
+    assert_equal 8, capped_manager(-3).send(:max_running_cap, @context)
   end
 end

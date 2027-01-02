@@ -234,6 +234,7 @@ module Rubik
                         "observe_window" => 5, "max_patch_retries" => 2 }
         },
         "project" => { "test_command" => nil },
+        "tasks" => { "max_running" => 8 }, # issue #1385: concurrent running-task cap (TaskManager#start)
         "test" => { "timeout" => 30, "runners" => {} }, # run_tests timeout (adapter/base.rb); per-language runner overrides (exec.rb)
         "adapter" => {}
       }.freeze

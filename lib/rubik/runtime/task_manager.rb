@@ -87,7 +87,7 @@ module Rubik
     class TaskManager
       include TaskWatchers
 
-      attr_reader :guard, :context, :root_dir, :max_buffer_lines
+      attr_reader :guard, :context, :root_dir, :max_buffer_lines, :config
       attr_accessor :init
 
       def self.register_instance(mgr)
@@ -98,7 +98,7 @@ module Rubik
         TaskRegistry.unregister(mgr)
       end
 
-      def initialize(guard: nil, context: nil, root_dir: Dir.pwd, max_buffer_lines: 500, init: nil)
+      def initialize(guard: nil, context: nil, root_dir: Dir.pwd, max_buffer_lines: 500, init: nil, config: nil)
         @tasks = {}
         @task_counter = 0
         @monitor = Monitor.new
@@ -112,6 +112,7 @@ module Rubik
         @root_dir = File.expand_path(root_dir)
         @max_buffer_lines = max_buffer_lines
         @init = init
+        @config = config # issue #1385: tasks.max_running source; nil = coeffect chain, then default
         self.class.register_instance(self)
         bind_context(@context)
       end
@@ -128,40 +129,58 @@ module Rubik
 
         @guard.verify_command_safety!(cmd_str, chdir: chdir)
 
-        # Each task gets its own child context (never the shared runtime root,
-        # which Kernel::Init#reap_dead_units! would tear down on exit). Manager-
-        # owned scopes are disposed by the completion watcher (issue #763).
+        # Each task gets its own child context (never the shared root, which
+        # reap_dead_units! would tear down). Watcher disposes it (#763).
         parent_ctx = ctx || @context
-        owned_scope = parent_ctx.is_a?(Rubik::Runtime::Context)
-        target_ctx = owned_scope ? parent_ctx.extend : parent_ctx
-
-        task_id = next_task_id
-        ring_buf = RingBuffer.new(@max_buffer_lines)
-        # Deliberately not single-homed on Platform.popen_capture (issue
-        # #444): that core is the synchronous drain-to-string capture shape
-        # (Timeout-wrapped, stdin closed immediately, whole-output strings).
-        # This spawn is the async/interactive shape — stdin stays open for
-        # send_input, readers stream chomped lines into the per-task
-        # RingBuffer, completion is watched by a dedicated thread.
-        stdin, stdout, stderr, wait_thr = open_task_pipes(cmd_str, chdir, target_ctx, owned_scope: owned_scope)
-        task = build_running_task(task_id, cmd_str, stdin, wait_thr, ring_buf, target_ctx, owned_scope: owned_scope)
-
-        # Register before wiring: kill/kill_all/at_exit and the on_dispose
-        # inverse need the handle. Ids are monotonic, so the inverse is exact.
-        @monitor.synchronize { @tasks[task.id] = task }
-
+        # Issue #1385: atomically reserve a running slot before any spawn or
+        # per-task scope creation. The reservation is converted when the
+        # task registers below and released by the ensure if any step in
+        # between (scope extend, spawn, assembly, wiring, rollback) fails,
+        # so concurrent starts cannot race past the cap and a failed start
+        # cannot leak a slot.
+        reserve_running_slot!(parent_ctx)
+        slot_reserved = true
         begin
-          task.collector_threads = spawn_collector_threads(stdout, stderr, ring_buf)
-          spawn_completion_watcher(task, stdin, wait_thr, target_ctx, owned_scope: owned_scope)
-          target_ctx.on_dispose { kill(task.id) } if target_ctx.respond_to?(:on_dispose)
-          effective_init = resolve_init(target_ctx)
-          effective_init&.register(Rubik::Kernel::ProcessUnit.new(task, task_manager: self, context: target_ctx))
-        rescue StandardError => e
-          rollback_failed_start(target_ctx, task.id, e, owned_scope: owned_scope)
-          raise e
-        end
+          owned_scope = parent_ctx.is_a?(Rubik::Runtime::Context)
+          target_ctx = owned_scope ? parent_ctx.extend : parent_ctx
 
-        task
+          task_id = next_task_id
+          ring_buf = RingBuffer.new(@max_buffer_lines)
+          # Deliberately not Platform.popen_capture (#444): that core is sync
+          # drain-to-string; this spawn is async — stdin open for send_input,
+          # readers stream into the RingBuffer, completion watched by a thread.
+          stdin, stdout, stderr, wait_thr = open_task_pipes(cmd_str, chdir, target_ctx, owned_scope: owned_scope)
+          task = build_running_task(task_id, cmd_str, stdin, wait_thr, ring_buf, target_ctx, owned_scope: owned_scope)
+
+          # Register before wiring: kill/kill_all/at_exit and the on_dispose
+          # inverse need the handle. Ids are monotonic, so the inverse is exact.
+          # Convert the reservation in the same critical section so the slot
+          # is neither double-counted nor momentarily free.
+          @monitor.synchronize do
+            @tasks[task.id] = task
+            slot_reserved = false
+            convert_reserved_slot_locked
+          end
+
+          begin
+            task.collector_threads = spawn_collector_threads(stdout, stderr, ring_buf)
+            spawn_completion_watcher(task, stdin, wait_thr, target_ctx, owned_scope: owned_scope)
+            target_ctx.on_dispose { kill(task.id) } if target_ctx.respond_to?(:on_dispose)
+            effective_init = resolve_init(target_ctx)
+            effective_init&.register(Rubik::Kernel::ProcessUnit.new(task, task_manager: self, context: target_ctx))
+          rescue StandardError => e
+            rollback_failed_start(target_ctx, task.id, e, owned_scope: owned_scope)
+            raise e
+          end
+
+          task
+        ensure
+          # Pre-registration failures (extend / spawn / assembly) reach here
+          # with slot_reserved still true and no registered task to count;
+          # post-registration wiring failures already converted the slot and
+          # the task is killed by rollback, so its terminal status frees it.
+          release_running_slot if slot_reserved
+        end
       end
 
       def list

@@ -1,7 +1,15 @@
 # frozen_string_literal: true
 
+require_relative "../errors" unless defined?(Rubik::Error)
+require_relative "../config_reader" unless defined?(Rubik::Config) && Rubik::Config.respond_to?(:get_int)
+require_relative "../coeffects" unless defined?(Rubik::Coeffects)
+
 module Rubik
   module Runtime
+    # Refusal raised by TaskManager#start when the running-task cap
+    # (tasks.max_running, issue #1385) is already reached.
+    class TaskLimitExceededError < Rubik::Error; end
+
     # Completion watching and per-task scope close-out for TaskManager
     # (issue #763 extraction). Mixed into TaskManager; the mixin reads the
     # manager's own @monitor / @tasks state and its resolve_init.
@@ -13,7 +21,71 @@ module Rubik
     #   leaves : spawn/kill/retention policy owned by TaskManager, and the
     #            reap-driven scope disposal owned by Kernel::Init#reap_dead_units!
     module TaskWatchers
+      # Issue #1385: fallback cap when no config is reachable from the
+      # manager (bare construction, tests without a provided CONFIG). The
+      # injected @config and the CONFIG coeffect win when present.
+      DEFAULT_MAX_RUNNING = 8
+
       private
+
+      # Atomically reserve a running slot under @monitor (issue #1385 race
+      # fix). Counting registered tasks alone is not enough: a start that
+      # passed the check but had not spawned/registered yet was invisible to
+      # concurrent starts, which could race past the cap. The reservation
+      # is counted alongside running tasks until TaskManager converts it on
+      # registration (convert_reserved_slot_locked) or releases it from its
+      # ensure block when any pre-registration step (scope extend, spawn,
+      # assembly) fails and rolls back. A refusal raises before any spawn
+      # or per-task scope creation, so it leaves nothing behind.
+      def reserve_running_slot!(ctx)
+        cap = max_running_cap(ctx)
+        @monitor.synchronize do
+          running = running_task_count_locked
+          next @reserved_slots = (@reserved_slots || 0) + 1 if running < cap
+
+          raise TaskLimitExceededError,
+                "Cannot start task because #{running} tasks are already running (limit #{cap}). To fix, kill or wait for one."
+        end
+      end
+
+      # Back-compat name for reserve_running_slot! (in-flight slot, not a
+      # momentary check): kept so any caller from the first #1385 cut that
+      # still calls enforce_running_cap! gets the atomic reservation.
+      alias enforce_running_cap! reserve_running_slot!
+
+      # Release a reservation that was never converted by registration.
+      # Idempotent for a zero counter so a stray double-release (e.g. a
+      # rollback path that already converted the slot) cannot go negative.
+      def release_running_slot
+        @monitor.synchronize { decrement_reserved_slots_locked }
+      end
+
+      # Running tasks plus in-flight reservations. Caller must hold @monitor.
+      def running_task_count_locked
+        @tasks.count { |_id, task| task.running? } + (@reserved_slots || 0)
+      end
+
+      # Convert a reservation into the registered task it paid for. Caller
+      # must hold @monitor and register the task in the same block, so the
+      # slot is never double-counted or momentarily lost.
+      def convert_reserved_slot_locked
+        decrement_reserved_slots_locked
+      end
+
+      def decrement_reserved_slots_locked
+        @reserved_slots = (@reserved_slots || 0) - 1 if (@reserved_slots || 0).positive?
+      end
+
+      # Cap resolution mirrors resolve_init: an explicitly injected config
+      # wins, then the CONFIG coeffect on the start's context chain, then
+      # the issue-default. A non-positive cap (schema validation forbids
+      # < 1, but duck-typed/injected configs can still supply one) falls
+      # back to the default rather than disabling enforcement.
+      def max_running_cap(ctx)
+        cfg = @config || (ctx.respond_to?(:get) ? Rubik::Coeffects.get(ctx, Rubik::Coeffects::CONFIG) : nil)
+        cap = Rubik::Config.get_int(cfg, "tasks.max_running", DEFAULT_MAX_RUNNING)
+        cap.positive? ? cap : DEFAULT_MAX_RUNNING
+      end
 
       # Watch to completion, finalize status, sync state, dispose the
       # manager-owned scope when no Init unit owns it, and close stdin.

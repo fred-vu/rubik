@@ -895,6 +895,13 @@ project:
   # Test/build command (e.g. "bundle exec rake test"); nil = the adapter auto-detects:
   test_command: null
 
+tasks:
+  # Maximum number of background tasks (manage_task start) allowed to run
+  # concurrently; starting another task at the cap is refused with guidance
+  # ("kill or wait for one"). Terminal entries stay bounded separately by
+  # the retention ring. Env override: RUBIK_TASKS_MAX_RUNNING
+  max_running: 8
+
 # ------------------------------------------------------------------------------
 # 🧮 10-b. AST Warm-up and Test Runners (AST Warm-up & Test Runners)
 # ------------------------------------------------------------------------------
