@@ -14,7 +14,9 @@ module Rubik
     # (issue #763 extraction). Mixed into TaskManager; the mixin reads the
     # manager's own @monitor / @tasks state and its resolve_init.
     #
-    #   owns   : the completion watcher thread policy — finalize status under
+    #   owns   : post-spawn wiring (collector threads, completion watcher,
+    #            kill inverse, Init registration, rollback on failure) and
+    #            the completion watcher thread policy — finalize status under
     #            the monitor, prune the retention ring, sync the Init unit,
     #            and dispose the manager-created per-task scope when no Init
     #            unit owns it
@@ -85,6 +87,37 @@ module Rubik
         cfg = @config || (ctx.respond_to?(:get) ? Rubik::Coeffects.get(ctx, Rubik::Coeffects::CONFIG) : nil)
         cap = Rubik::Config.get_int(cfg, "tasks.max_running", DEFAULT_MAX_RUNNING)
         cap.positive? ? cap : DEFAULT_MAX_RUNNING
+      end
+
+      # Wire a registered task's collectors, completion watcher, context
+      # dispose inverse, and Init unit (issue #1387 extraction from
+      # TaskManager#start). A wiring failure rolls back the task and its
+      # per-task scope, then re-raises the ORIGINAL error.
+      def wire_task_watchers(task, stdout, stderr, ring_buf, stdin, wait_thr, target_ctx, owned_scope: false)
+        task.collector_threads = spawn_collector_threads(stdout, stderr, ring_buf)
+        spawn_completion_watcher(task, stdin, wait_thr, target_ctx, owned_scope: owned_scope)
+        target_ctx.on_dispose { kill(task.id) } if target_ctx.respond_to?(:on_dispose)
+        effective_init = resolve_init(target_ctx)
+        effective_init&.register(Rubik::Kernel::ProcessUnit.new(task, task_manager: self, context: target_ctx))
+      rescue StandardError => e
+        rollback_failed_start(target_ctx, task.id, e, owned_scope: owned_scope)
+        raise e
+      end
+
+      def spawn_collector_threads(stdout, stderr, ring_buf)
+        [collector_thread(stdout, ring_buf), collector_thread(stderr, ring_buf)]
+      end
+
+      def collector_thread(io, ring_buf)
+        Thread.new do
+          io.each_line do |line|
+            ring_buf.push(line.chomp)
+          end
+        rescue IOError
+          nil
+        ensure
+          begin; io.close unless io.closed?; rescue IOError; nil; end
+        end
       end
 
       # Watch to completion, finalize status, sync state, dispose the

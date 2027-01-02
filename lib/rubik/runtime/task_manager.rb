@@ -162,16 +162,7 @@ module Rubik
             convert_reserved_slot_locked
           end
 
-          begin
-            task.collector_threads = spawn_collector_threads(stdout, stderr, ring_buf)
-            spawn_completion_watcher(task, stdin, wait_thr, target_ctx, owned_scope: owned_scope)
-            target_ctx.on_dispose { kill(task.id) } if target_ctx.respond_to?(:on_dispose)
-            effective_init = resolve_init(target_ctx)
-            effective_init&.register(Rubik::Kernel::ProcessUnit.new(task, task_manager: self, context: target_ctx))
-          rescue StandardError => e
-            rollback_failed_start(target_ctx, task.id, e, owned_scope: owned_scope)
-            raise e
-          end
+          wire_task_watchers(task, stdout, stderr, ring_buf, stdin, wait_thr, target_ctx, owned_scope: owned_scope)
 
           task
         ensure
@@ -307,26 +298,8 @@ module Rubik
         raise e
       end
 
-      def spawn_collector_threads(stdout, stderr, ring_buf)
-        [collector_thread(stdout, ring_buf), collector_thread(stderr, ring_buf)]
-      end
-
-      def collector_thread(io, ring_buf)
-        Thread.new do
-          io.each_line do |line|
-            ring_buf.push(line.chomp)
-          end
-        rescue IOError
-          nil
-        ensure
-          begin; io.close unless io.closed?; rescue IOError; nil; end
-        end
-      end
-
-      # Completion watching and per-task scope close-out live in TaskWatchers
-      # (issue #763 extraction): finalize status, prune the retention ring,
-      # sync the Init unit, and dispose the manager-created scope when no
-      # Init unit owns it.
+      # Collector threads, completion watching, and post-spawn wiring live in
+      # TaskWatchers (issues #763, #1387).
 
       def resolve_init(target_ctx)
         return @init if @init
