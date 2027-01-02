@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "../test_helper"
+require "openssl"
 require "socket"
 require "json"
 require "rubik/llm/client"
@@ -130,6 +131,42 @@ class TestLLMStreamingTransportEdges < Minitest::Test
 
     assert_equal "quota exceeded", error.message
     assert_equal 1, http.requests.size, "an in-band error after a delivered event must not be retried"
+  end
+
+  # ── Issue #1388: TLS handshake errors are wrapped once, without retry ──
+
+  def test_ssl_handshake_failure_wraps_with_sslerror_cause
+    http = ScriptedHttp.new([OpenSSL::SSL::SSLError.new("certificate verify failed")])
+
+    error = assert_raises(Rubik::LLM::ClientError) do
+      Rubik::LLM::HTTPClient.post_stream_json(
+        "https://127.0.0.1:1/v1/chat", http_factory: ->(_uri) { http }, max_retries: 2, backoff_base: 0
+      ) { |_event| nil }
+    end
+
+    refute error.transient?, "streaming.rb deliberately wraps TLS failures as non-transient"
+    assert_instance_of OpenSSL::SSL::SSLError, error.cause
+    assert Rubik::LLM.transient_error?(error.cause), "the cause must be recognized as a transport hiccup"
+    assert_equal 1, http.requests.size, "TLS failures must not be retried by the streaming client"
+  end
+
+  def test_ssl_handshake_failure_from_http_factory_wraps_with_sslerror_cause
+    factory_calls = 0
+    http_factory = lambda do |_uri|
+      factory_calls += 1
+      raise OpenSSL::SSL::SSLError, "certificate verify failed"
+    end
+
+    error = assert_raises(Rubik::LLM::ClientError) do
+      Rubik::LLM::HTTPClient.post_stream_json(
+        "https://127.0.0.1:1/v1/chat", http_factory: http_factory, max_retries: 2, backoff_base: 0
+      ) { |_event| nil }
+    end
+
+    refute error.transient?, "streaming.rb deliberately wraps TLS failures as non-transient"
+    assert_instance_of OpenSSL::SSL::SSLError, error.cause
+    assert Rubik::LLM.transient_error?(error.cause), "the cause must be recognized as a transport hiccup"
+    assert_equal 1, factory_calls, "TLS failures must not be retried by the streaming client"
   end
 
   # ── Finding 7: userinfo in invalid-URL errors ─────────────────────────

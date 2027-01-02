@@ -7,10 +7,13 @@ module Rubik
     # name matching survives Ruby version moves (the Timeout::Error
     # family) and anonymous/subclassed wrappers without loading concrete
     # classes (#681), and one fragment ("Socket") covers SocketError
-    # together with the raw socket Errno shapes.
+    # together with the raw socket Errno shapes. "SSLError" covers only
+    # OpenSSL::SSL::SSLError and its subclasses (TLS handshake failures wrapped in a
+    # non-transient ClientError by streaming.rb, #1388), leaving cert,
+    # key and cipher OpenSSL errors permanent.
     TRANSIENT_ERROR_NAMES = [
       "Timeout", "Socket", "ECONNRESET", "ECONNREFUSED", "ECONNABORTED",
-      "ENETUNREACH", "EHOSTUNREACH", "ETIMEDOUT", "EPIPE", "EOFError"
+      "ENETUNREACH", "EHOSTUNREACH", "ETIMEDOUT", "EPIPE", "EOFError", "SSLError"
     ].freeze
 
     # Single source for "is this exception a transport-level hiccup worth

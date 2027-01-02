@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "../test_helper"
+require "openssl"
 
 class TestSubagentResilience < Minitest::Test
   MockResponse = Struct.new(:content, :tool_calls)
@@ -71,6 +72,7 @@ class TestSubagentResilience < Minitest::Test
     assert res.transient_error?(Errno::EHOSTUNREACH.new("No route to host"))
     assert res.transient_error?(Errno::ETIMEDOUT.new("Connection timed out"))
     assert res.transient_error?(EOFError.new("end of file reached"))
+    assert res.transient_error?(OpenSSL::SSL::SSLError.new("certificate verify failed"))
     assert res.transient_error?(Rubik::LLM::RateLimitError.new("HTTP 429 rate limited"))
 
     # Non-transient errors must NOT be classified as transient
@@ -78,6 +80,7 @@ class TestSubagentResilience < Minitest::Test
     refute res.transient_error?(NoMethodError.new("undefined method foo"))
     refute res.transient_error?(Rubik::LLM::ClientError.new("HTTP 401 Unauthorized: Invalid API key"))
     refute res.transient_error?(Rubik::LLM::ClientError.new("HTTP 400 Bad Request: Invalid JSON payload"))
+    refute res.transient_error?(OpenSSL::X509::CertificateError.new("certificate verify failed"))
   end
 
   # The subagent plane delegates class-shape matching to the shared LLM
@@ -95,8 +98,10 @@ class TestSubagentResilience < Minitest::Test
     # a mid-body read timeout, the subagent plane treats it as transient.
     assert Rubik::LLM.transient_error?(Net::ReadTimeout.new("read timeout"))
     assert Rubik::LLM.transient_error?(Net::WriteTimeout.new("write timeout"))
+    assert Rubik::LLM.transient_error?(OpenSSL::SSL::SSLError.new("handshake failed"))
 
     refute Rubik::LLM.transient_error?(ArgumentError.new("invalid argument"))
+    refute Rubik::LLM.transient_error?(OpenSSL::X509::CertificateError.new("certificate verify failed"))
     refute Rubik::LLM.transient_error?(Rubik::LLM::ClientError.new("HTTP 401 Unauthorized: Invalid API key"))
   end
 

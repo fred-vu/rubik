@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "../test_helper"
+require "openssl"
 require "rubik/llm/failover_provider"
 require "rubik/llm/circuit_breaker"
 require "rubik/llm/profiles"
@@ -42,6 +43,12 @@ class TestLLMFailover < Minitest::Test
       when :stream_read_timeout_after_chunk
         block.call(Rubik::LLM::Chunk.new(text_delta: "partial"))
         raise_wrapped(Net::ReadTimeout.new("x"))
+      # Issue #1388: TLS handshake failures take the same wrap path, so the
+      # SSLError must survive as the cause too.
+      when :stream_ssl_error then raise_wrapped(OpenSSL::SSL::SSLError.new("certificate verify failed"))
+      when :stream_ssl_error_after_chunk
+        block.call(Rubik::LLM::Chunk.new(text_delta: "partial"))
+        raise_wrapped(OpenSSL::SSL::SSLError.new("certificate verify failed"))
       when :stream_nontransient_cause then raise_wrapped(ArgumentError.new("bad request"))
       else
         block.call(Rubik::LLM::Chunk.new(text_delta: "ok", done: true))
@@ -58,6 +65,7 @@ class TestLLMFailover < Minitest::Test
       raise Interrupt if @behavior == :interrupt
 
       raise_wrapped(Net::ReadTimeout.new("x")) if @behavior == :stream_read_timeout
+      raise_wrapped(OpenSSL::SSL::SSLError.new("certificate verify failed")) if @behavior == :stream_ssl_error
 
       Rubik::LLM::Response.new(text: "ok")
     end
@@ -205,6 +213,39 @@ class TestLLMFailover < Minitest::Test
   # the consumer, so the same wrapped timeout must not switch providers.
   def test_stream_read_timeout_cause_after_chunk_never_switches
     decorator, _primary, fallback, = build(:stream_read_timeout_after_chunk)
+    chunks = []
+    assert_raises(Rubik::LLM::ClientError) do
+      decorator.stream_chat([{ role: "user", content: "hi" }]) { |c| chunks << c }
+    end
+    assert_equal 0, fallback.calls, "a failure after delivery must not restart on another provider"
+    assert_equal "partial", chunks.first.text_delta
+  end
+
+  # Issue #1388: a wrapped TLS/SSL handshake error is a transport hiccup:
+  # fail over before any chunk and count it toward the breaker.
+  def test_stream_ssl_error_cause_fails_over_before_any_chunk
+    decorator, primary, fallback, breaker = build(:stream_ssl_error)
+    chunks = []
+    decorator.stream_chat([{ role: "user", content: "hi" }]) { |c| chunks << c }
+
+    assert_equal 1, primary.calls
+    assert_equal 1, fallback.calls
+    assert_equal "ok", chunks.map(&:text_delta).compact.join
+    assert_equal 1, breaker.stats["primary"][:count]
+  end
+
+  def test_complete_fails_over_on_stream_ssl_error_cause
+    decorator, _primary, fallback, breaker = build(:stream_ssl_error)
+    res = decorator.complete([{ role: "user", content: "hi" }])
+
+    assert_equal "ok", res.text
+    assert_equal 1, fallback.calls
+    assert_equal 1, breaker.stats["primary"][:count]
+  end
+
+  # Delivered-guard regression, not SSL classification: a delivered chunk forbids switching providers regardless of cause.
+  def test_stream_ssl_error_cause_after_chunk_never_switches
+    decorator, _primary, fallback, = build(:stream_ssl_error_after_chunk)
     chunks = []
     assert_raises(Rubik::LLM::ClientError) do
       decorator.stream_chat([{ role: "user", content: "hi" }]) { |c| chunks << c }
