@@ -245,6 +245,58 @@ class TestSubagentReactiveWakeup < Minitest::Test
     assert_equal ["\n".ord] * 3, reline.ungetc_calls
   end
 
+  # #1389: safe_wakeup! deliberately propagates non-transient faults; each
+  # production call site must isolate them so the kworker / prompt chain lives.
+  def test_non_transient_wake_error_does_not_kill_notice_thread
+    Rubik::Log.reset_warn_once!
+    begin
+      reline = Class.new(WakeReline) do
+        def ungetc(_char)
+          raise "real wake bug"
+        end
+      end.new
+      shell = wake_shell(nil, reline: reline)
+
+      warned = []
+      Rubik::Log.stub(:warn, ->(subsystem, message) { warned << [subsystem, message] }) do
+        shell.terminal_guard.with_reading do
+          shell.handle_subagent_event(Rubik::Orchestrator::Subagent::Notices::COMPLETED_EVENT,
+                                      { id: "sub-1", role: "Tester", state: :completed })
+        end
+      end
+
+      assert shell.pending_wake_notices?, "enqueued notice survives a failed wake kick"
+      assert_equal 1, warned.size, "non-transient wake failure must log exactly once"
+      assert_equal :repl, warned.first.first
+      assert_includes warned.first.last, "RuntimeError"
+    ensure
+      Rubik::Log.reset_warn_once!
+    end
+  end
+
+  def test_non_transient_wake_error_does_not_break_prompt_chain
+    Rubik::Log.reset_warn_once!
+    begin
+      shell = wired_shell
+      seed_pending(shell, id: "sub-1", kind: :completed)
+      shell.terminal_guard.define_singleton_method(:safe_wakeup!) { raise "real wake bug" }
+
+      warned = []
+      result = Rubik::Log.stub(:warn, ->(subsystem, message) { warned << [subsystem, message] }) do
+        shell.read_and_process_line([], nil)
+      end
+
+      refute result[:stop]
+      assert_includes shell.output.string, "Turn completed successfully.", "pending notice turn still runs"
+      refute_includes shell.output.string, "[REPL Error]", "prompt chain must not report a fatal loop error"
+      assert_equal 1, warned.size, "non-transient wake failure must log exactly once"
+      assert_equal :repl, warned.first.first
+      assert_includes warned.first.last, "RuntimeError"
+    ensure
+      Rubik::Log.reset_warn_once!
+    end
+  end
+
   def test_safe_wakeup_refused_while_collecting_paste
     reline = WakeReline.new
     guard = Rubik::REPL::TerminalGuard.new(output: StringIO.new, reline: reline)

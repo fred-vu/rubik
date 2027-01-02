@@ -242,7 +242,14 @@ module Rubik
         return unless notice.is_a?(Hash) && WAKE_KINDS.include?(notice[:kind])
 
         pending_notice_queue.enqueue(notice)
-        host_terminal_guard&.safe_wakeup!
+        begin
+          host_terminal_guard&.safe_wakeup!
+        rescue StandardError => e
+          # #1389: the notice is already enqueued for the next prompt; a
+          # non-transient wake fault must not kill the kworker thread.
+          ConsoleIoErrors.log_once(:request_reactive_wakeup, e)
+          false
+        end
       end
 
       def reactive_wakeup_enabled?

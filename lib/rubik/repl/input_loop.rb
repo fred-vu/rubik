@@ -273,6 +273,12 @@ module Rubik
         return unless respond_to?(:pending_wake_notices?) && pending_wake_notices?
 
         @terminal_guard.safe_wakeup!
+      rescue StandardError => e
+        # #1389: safe_wakeup! propagates non-transient faults; the prompt
+        # chain must survive one bad kick — the notice stays queued for the
+        # next prompt.
+        ConsoleIoErrors.log_once(:retry_pending_wake_kick, e)
+        false
       end
 
       def handle_eof(multiline_buffer, heredoc_delimiter)
