@@ -35,6 +35,14 @@ class TestLLMFailover < Minitest::Test
       when :mid_stream
         block.call(Rubik::LLM::Chunk.new(text_delta: "partial"))
         raise Rubik::LLM::ClientError.new("cut", transient: true)
+      # Issue #1381: streaming.rb wraps Net::ReadTimeout in a non-transient
+      # ClientError (deliberate client policy); the timeout survives only
+      # as the exception cause.
+      when :stream_read_timeout then raise_wrapped(Net::ReadTimeout.new("x"))
+      when :stream_read_timeout_after_chunk
+        block.call(Rubik::LLM::Chunk.new(text_delta: "partial"))
+        raise_wrapped(Net::ReadTimeout.new("x"))
+      when :stream_nontransient_cause then raise_wrapped(ArgumentError.new("bad request"))
       else
         block.call(Rubik::LLM::Chunk.new(text_delta: "ok", done: true))
         nil
@@ -49,7 +57,19 @@ class TestLLMFailover < Minitest::Test
       raise ArgumentError, "bad argument" if @behavior == :nontransient_stdlib
       raise Interrupt if @behavior == :interrupt
 
+      raise_wrapped(Net::ReadTimeout.new("x")) if @behavior == :stream_read_timeout
+
       Rubik::LLM::Response.new(text: "ok")
+    end
+
+    private
+
+    # Re-raising from a rescue of `cause` makes Ruby attach it as the
+    # wrapper's #cause, mirroring streaming.rb's wrap site.
+    def raise_wrapped(cause)
+      raise cause
+    rescue StandardError
+      raise Rubik::LLM::ClientError, "Network error during stream: #{cause.message}"
     end
   end
 
@@ -157,6 +177,53 @@ class TestLLMFailover < Minitest::Test
     end
     assert_equal 0, fallback.calls, "a failure after delivery must not restart on another provider"
     assert_equal "partial", chunks.first.text_delta
+  end
+
+  # Issue #1381: a non-transient ClientError whose cause is a stream read
+  # timeout fails over before any chunk, and counts toward the breaker.
+  def test_stream_read_timeout_cause_fails_over_before_any_chunk
+    decorator, primary, fallback, breaker = build(:stream_read_timeout)
+    chunks = []
+    decorator.stream_chat([{ role: "user", content: "hi" }]) { |c| chunks << c }
+
+    assert_equal 1, primary.calls
+    assert_equal 1, fallback.calls
+    assert_equal "ok", chunks.map(&:text_delta).compact.join
+    assert_equal 1, breaker.stats["primary"][:count]
+  end
+
+  def test_complete_fails_over_on_stream_read_timeout_cause
+    decorator, _primary, fallback, breaker = build(:stream_read_timeout)
+    res = decorator.complete([{ role: "user", content: "hi" }])
+
+    assert_equal "ok", res.text
+    assert_equal 1, fallback.calls
+    assert_equal 1, breaker.stats["primary"][:count]
+  end
+
+  # Issue #1381: the delivered guard still wins -- a chunk already reached
+  # the consumer, so the same wrapped timeout must not switch providers.
+  def test_stream_read_timeout_cause_after_chunk_never_switches
+    decorator, _primary, fallback, = build(:stream_read_timeout_after_chunk)
+    chunks = []
+    assert_raises(Rubik::LLM::ClientError) do
+      decorator.stream_chat([{ role: "user", content: "hi" }]) { |c| chunks << c }
+    end
+    assert_equal 0, fallback.calls, "a failure after delivery must not restart on another provider"
+    assert_equal "partial", chunks.first.text_delta
+  end
+
+  # Issue #1381: a non-transient cause leaves classification unchanged --
+  # a permanent primary error still never fails over.
+  def test_non_transient_cause_never_fails_over
+    decorator, _primary, fallback, breaker = build(:stream_nontransient_cause)
+    error = assert_raises(Rubik::LLM::ClientError) do
+      decorator.stream_chat([{ role: "user", content: "hi" }]) { |_c| nil }
+    end
+
+    assert_equal 0, fallback.calls
+    assert_instance_of ArgumentError, error.cause
+    assert_empty breaker.stats, "non-transient errors must not trip the breaker"
   end
 
   def test_open_breaker_skips_primary

@@ -11,9 +11,10 @@ module Rubik
     # Provider failover decorator (issue #890): tries the primary, then
     # each fallback, but only on transient errors (after the provider's
     # own retry budget is exhausted) or when a provider's circuit
-    # breaker is open. Transient means a transient ClientError or a
-    # StandardError Rubik::LLM.transient_error? classifies as a
-    # transport hiccup; permanent errors (4xx, non-transient
+    # breaker is open. Transient means a transient ClientError (or one
+    # whose cause chain holds a transient error / a transient_error?
+    # transport hiccup, #1381) or a StandardError transient_error?
+    # classifies as a transport hiccup; permanent errors (4xx, non-transient
     # StandardErrors) never fail over from the primary, but a permanent
     # error from a *fallback* continues to the next fallback (#910). A
     # failure after any chunk was delivered never switches — the
@@ -204,8 +205,23 @@ module Rubik
         param.to_s.empty? ? "max_tokens" : param.to_s
       end
 
+      # Issue #1381: the streaming client wraps a Net::ReadTimeout (and TLS
+      # failures) in a non-transient ClientError on purpose -- resending to
+      # the same provider could duplicate work -- but the timeout is still
+      # a transport hiccup, so inspect the cause chain here. Failing over
+      # is safe before any chunk is delivered (the `delivered` guard in
+      # stream_chat refuses to switch afterwards); the client's retry
+      # policy is untouched.
       def transient_failure?(error)
-        (error.is_a?(ClientError) && error.transient?) || Rubik::LLM.transient_error?(error)
+        current = error
+        seen = {}.compare_by_identity
+        until current.nil? || seen.key?(current)
+          seen[current] = true
+          return true if (current.is_a?(ClientError) && current.transient?) || Rubik::LLM.transient_error?(current)
+
+          current = current.respond_to?(:cause) ? current.cause : nil
+        end
+        false
       end
 
       def log_switch(from_key, to_key, error, transient: true)
